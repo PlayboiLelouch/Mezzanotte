@@ -283,8 +283,9 @@ h1, h2, h3 { font-weight: 700; }
 .act.live { font-variant-numeric: tabular-nums; }
 .act .dot { width: 8px; height: 8px; border-radius: 50%; background: #04261a; animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-.m-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0 -6px 66px; }
-.m-foot .m-meta { margin: 0; min-width: 0; }
+.m-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0 -6px 66px; }
+.m-foot .m-meta { margin: 0; min-width: 0; flex: 1 1 0; }
+.m-foot .act { flex: none; }
 .act.slim { min-height: 44px; padding: 0 4px 0 12px; gap: 4px; background: none; box-shadow: none; color: var(--text-2); }
 .act.slim svg { width: 13px; height: 13px; }
 .m-yesterday { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 0.85rem; color: var(--text-2); }
