@@ -2,7 +2,7 @@
 // Tutto è calcolato dai dati reali: nessun valore viene accumulato a parte.
 
 import * as D from './core.js';
-import { JOURNEY_DAYS, habitById } from './store.js';
+import { JOURNEY_DAYS, habitById, entrySeconds } from './store.js';
 
 export const XP = Object.freeze({ habit: 20, fullDay: 10, weekGoal: 50 });
 export const MIN_TARGET = 3;
@@ -12,7 +12,7 @@ export const PHASES = [
   { n: 2, name: 'Costanza', goal: 'Rendilo normale: le abitudini diventano parte della settimana.' },
   { n: 3, name: 'Consolidamento', goal: 'Meno sforzo, più automatismo: la routine regge anche nei giorni pieni.' },
   { n: 4, name: 'Disciplina', goal: 'Ogni sera conta. Il piano viene prima dell\'ultima cosa da finire.' },
-  { n: 5, name: 'Bilancio', goal: 'Chiudi il percorso e guarda quanta strada hai fatto.' },
+  { n: 5, name: 'Finale', goal: 'Due giorni, due notti, due letture: chiudi il percorso e guarda quanta strada hai fatto.' },
 ];
 
 export const LEVELS = [
@@ -72,10 +72,11 @@ export function status(state, h, iso, today) {
     // la notte di oggi e quella di ieri si possono ancora registrare
     else st = iso >= D.addDays(today, -1) ? 'pending' : 'unlogged';
   } else if (h.type === 'duration') {
-    const min = e?.min || 0;
-    if (min >= goalMinOn(h, iso)) st = 'done';
+    // obiettivo raggiunto solo con i secondi effettivi: 5 minuti = almeno 300 secondi
+    const sec = entrySeconds(e);
+    if (sec >= goalMinOn(h, iso) * 60) st = 'done';
     else if (iso === today) st = 'pending';
-    else st = min > 0 ? 'partial' : 'unlogged';
+    else st = sec > 0 ? 'partial' : 'unlogged';
   } else {
     if (e && typeof e.done === 'boolean') st = e.done ? 'done' : 'missed';
     else st = iso === today ? 'pending' : 'unlogged';
@@ -213,13 +214,13 @@ export function blockProgress(state, b, today) {
     let done = 0;
     let open = 0;
     let resolved = 0;
-    let minutes = 0;
+    let seconds = 0;
     for (let d = b.from; d <= b.to; d = D.addDays(d, 1)) {
       const s = status(state, h, d, today);
       if (s === 'done') done++;
       if (s === 'pending' || s === 'future') open++;
       if (RESOLVED.has(s)) resolved++;
-      if (h.type === 'duration') minutes += state.entries[h.id]?.[d]?.min || 0;
+      if (h.type === 'duration') seconds += entrySeconds(state.entries[h.id]?.[d]);
     }
     const target = b.targets[h.id];
     const eligible = b.eligible[h.id];
@@ -228,7 +229,7 @@ export function blockProgress(state, b, today) {
     num += Math.min(done, expected);
     den += expected;
     if (!ok) achieved = false;
-    habits[h.id] = { done, target, eligible, open, ok, possible: done + open >= target, remaining: Math.max(0, target - done), minutes, expected };
+    habits[h.id] = { done, target, eligible, open, ok, possible: done + open >= target, remaining: Math.max(0, target - done), minutes: Math.floor(seconds / 60), seconds, expected };
   }
   const timing = today < b.from ? 'future' : today > b.to ? 'past' : 'current';
   const daysLeft = timing === 'current' ? D.diffDays(today, b.to) + 1 : timing === 'future' ? D.diffDays(b.from, b.to) + 1 : 0;
@@ -268,22 +269,23 @@ export function levelTitle(n) {
 }
 
 // ---------- Traguardi ----------
-// Ogni medaglia ha materiale e forma propri (vedi views.js → medal()).
+// Ogni medaglia ha finitura (metallo-smalto) e forma propri (vedi medals.js → medal()).
+// L'oro pieno o il bordo oro sono riservati ai traguardi più importanti.
 export const ACHIEVEMENTS = [
-  { id: 'primo-passo', title: 'Primo passo', desc: 'Completa un\'abitudine per la prima volta.', icon: 'spark', metric: 'habitDone', target: 1, medal: { material: 'bronze', shape: 'circle' } },
-  { id: 'prima-giornata', title: 'Prima giornata completa', desc: 'Tutte le abitudini della giornata completate.', icon: 'sun', metric: 'fullDays', target: 1, medal: { material: 'silver', shape: 'circle' } },
-  { id: 'tre-notti', title: '3 notti in orario', desc: 'Tre notti consecutive a letto entro mezzanotte.', icon: 'moonStars', metric: 'sleepBestStreak', target: 3, medal: { material: 'lavender', shape: 'hexagon' } },
-  { id: 'sette-letture', title: '7 letture', desc: 'Sette giornate di lettura completate.', icon: 'bookOpen', metric: 'readDone', target: 7, medal: { material: 'emerald', shape: 'hexagon' } },
-  { id: 'prima-settimana', title: 'Prima settimana riuscita', desc: 'Tutti gli obiettivi di una settimana raggiunti.', icon: 'flag', metric: 'weeksAchieved', target: 1, medal: { material: 'gold', shape: 'octagon' } },
-  { id: 'ora-di-lettura', title: '60 minuti di lettura', desc: 'Un\'ora di lettura in totale.', icon: 'hourglass', metric: 'readMinutes', target: 60, medal: { material: 'copper', shape: 'circle' } },
-  { id: 'dieci-giornate', title: '10 giornate complete', desc: 'Dieci giornate con tutte le abitudini fatte.', icon: 'sunrise', metric: 'fullDays', target: 10, medal: { material: 'rose', shape: 'scallop' } },
-  { id: 'ripartenza', title: 'Ripartenza', desc: 'Torna alle abitudini dopo almeno tre giorni di pausa.', icon: 'restart', metric: 'restarts', target: 1, medal: { material: 'pearl', shape: 'circle' } },
-  { id: 'settimana-sonno', title: 'Settimana del sonno', desc: 'Tutte le notti valide di una settimana in orario.', icon: 'moonFull', metric: 'perfectSleepWeeks', target: 1, medal: { material: 'midnight', shape: 'octagon' } },
-  { id: 'quattro-settimane', title: 'Quattro settimane solide', desc: 'Quattro settimane con almeno il 75% di costanza.', icon: 'trend', metric: 'solidWeeks', target: 4, medal: { material: 'steel', shape: 'shield' } },
-  { id: 'trenta-giorni', title: '30 giorni di percorso', desc: 'Arriva al trentesimo giorno di un percorso.', icon: 'mountain', metric: 'journeysReached30', target: 1, medal: { material: 'platinum', shape: 'scallop' } },
-  { id: 'dieci-ore', title: '10 ore di lettura', desc: 'Seicento minuti di lettura in totale.', icon: 'library', metric: 'readMinutes', target: 600, medal: { material: 'malachite', shape: 'octagon' } },
-  { id: 'cinquanta-notti', title: '50 notti in orario', desc: 'Cinquanta notti a letto entro mezzanotte.', icon: 'stars', metric: 'sleepDone', target: 50, medal: { material: 'obsidian', shape: 'scallop' } },
-  { id: 'cento-giornate', title: '100 giornate complete', desc: 'Cento giornate con tutte le abitudini fatte: costanza di lungo periodo.', icon: 'crown', metric: 'fullDays', target: 100, medal: { material: 'aurora', shape: 'shield' } },
+  { id: 'primo-passo', title: 'Primo passo', desc: 'Completa un\'abitudine per la prima volta.', icon: 'spark', metric: 'habitDone', target: 1, medal: { material: 'copper-graphite', shape: 'circle' } },
+  { id: 'prima-giornata', title: 'Prima giornata completa', desc: 'Tutte le abitudini della giornata completate.', icon: 'sun', metric: 'fullDays', target: 1, medal: { material: 'silver-midnight', shape: 'circle' } },
+  { id: 'tre-notti', title: '3 notti in orario', desc: 'Tre notti consecutive a letto entro mezzanotte.', icon: 'moonStars', metric: 'sleepBestStreak', target: 3, medal: { material: 'silver-lavender', shape: 'hexagon' } },
+  { id: 'sette-letture', title: '7 letture', desc: 'Sette giornate di lettura completate.', icon: 'bookOpen', metric: 'readDone', target: 7, medal: { material: 'silver-emerald', shape: 'hexagon' } },
+  { id: 'prima-settimana', title: 'Prima settimana riuscita', desc: 'Tutti gli obiettivi di una settimana raggiunti.', icon: 'flag', metric: 'weeksAchieved', target: 1, medal: { material: 'gold-midnight', shape: 'octagon' } },
+  { id: 'ora-di-lettura', title: '60 minuti di lettura', desc: 'Un\'ora di lettura in totale.', icon: 'hourglass', metric: 'readMinutes', target: 60, medal: { material: 'copper-emerald', shape: 'circle' } },
+  { id: 'dieci-giornate', title: '10 giornate complete', desc: 'Dieci giornate con tutte le abitudini fatte.', icon: 'sunrise', metric: 'fullDays', target: 10, medal: { material: 'gold-graphite', shape: 'scallop' } },
+  { id: 'ripartenza', title: 'Ripartenza', desc: 'Torna alle abitudini dopo almeno tre giorni di pausa.', icon: 'restart', metric: 'restarts', target: 1, medal: { material: 'copper-lavender', shape: 'circle' } },
+  { id: 'settimana-sonno', title: 'Settimana del sonno', desc: 'Tutte le notti valide di una settimana in orario.', icon: 'moon', metric: 'perfectSleepWeeks', target: 1, medal: { material: 'gold-lavender', shape: 'octagon' } },
+  { id: 'quattro-settimane', title: 'Quattro settimane solide', desc: 'Quattro settimane con almeno il 75% di costanza.', icon: 'trend', metric: 'solidWeeks', target: 4, medal: { material: 'platinum-midnight', shape: 'shield' } },
+  { id: 'trenta-giorni', title: '30 giorni di percorso', desc: 'Arriva al trentesimo giorno di un percorso.', icon: 'mountain', metric: 'journeysReached30', target: 1, medal: { material: 'gold-gold', shape: 'scallop' } },
+  { id: 'dieci-ore', title: '10 ore di lettura', desc: 'Seicento minuti di lettura in totale.', icon: 'library', metric: 'readMinutes', target: 600, medal: { material: 'platinum-emerald', shape: 'octagon' } },
+  { id: 'cinquanta-notti', title: '50 notti in orario', desc: 'Cinquanta notti a letto entro mezzanotte.', icon: 'stars', metric: 'sleepDone', target: 50, medal: { material: 'platinum-lavender', shape: 'scallop' } },
+  { id: 'cento-giornate', title: '100 giornate complete', desc: 'Cento giornate con tutte le abitudini fatte: costanza di lungo periodo.', icon: 'crown', metric: 'fullDays', target: 100, medal: { material: 'gold-aurora', shape: 'shield' } },
 ];
 
 // Piccoli traguardi di lettura: basati solo sui minuti realmente registrati.
@@ -380,9 +382,10 @@ export function compute(state, today) {
 
   // lettura
   const readEntries = state.entries.read || {};
-  const readDates = Object.keys(readEntries).filter((d) => d <= today);
-  const readMinutes = readDates.reduce((a, d) => a + readEntries[d].min, 0);
-  const readDaysWithMin = readDates.filter((d) => readEntries[d].min > 0).length;
+  const readDates = Object.keys(readEntries).filter((d) => d <= today && (!ts || d >= ts));
+  const readSeconds = readDates.reduce((a, d) => a + entrySeconds(readEntries[d]), 0);
+  const readMinutes = Math.floor(readSeconds / 60);
+  const readDaysWithMin = readDates.filter((d) => entrySeconds(readEntries[d]) > 0).length;
   const weekMinutes = current?.habits.read?.minutes ?? 0;
 
   const reached30 = state.journeys.filter((j, i) => {
@@ -445,8 +448,9 @@ export function compute(state, today) {
     read: {
       totalMinutes: readMinutes,
       weekMinutes,
-      avgPerDay: readDaysWithMin ? Math.round(readMinutes / readDaysWithMin) : 0,
-      bestDay: readDates.reduce((a, d) => Math.max(a, readEntries[d].min), 0),
+      totalSeconds: readSeconds,
+      avgPerDay: readDaysWithMin ? Math.floor(readSeconds / readDaysWithMin / 60) : 0,
+      bestDay: Math.floor(readDates.reduce((a, d) => Math.max(a, entrySeconds(readEntries[d])), 0) / 60),
       goal: habitById(state, 'read') ? goalMinOn(habitById(state, 'read'), today) : 5,
     },
   };
@@ -459,6 +463,39 @@ export function xpForDay(state, iso, today) {
   for (const s of Object.values(info.status)) if (s === 'done') xp += XP.habit;
   if (info.complete) xp += XP.fullDay;
   return xp;
+}
+
+// Totali del percorso: obiettivi complessivi (somma dei target delle fasi) e risultati reali finora.
+export function journeyTotals(state, c) {
+  const j = c.journey;
+  if (!j) return null;
+  const jb = c.blocks.filter((b) => b.journeyId === j.id && b.kind !== 'maintenance');
+  const sum = (hid, k) => jb.reduce((a, b) => a + (b.habits[hid]?.[k] || 0), 0);
+  const read = habitById(state, 'read');
+  const goal = read ? goalMinOn(read, j.start) : 5;
+  const seconds = jb.reduce((a, b) => a + (b.habits.read?.seconds || 0), 0);
+  return {
+    nights: sum('sleep', 'done'), nightsTarget: sum('sleep', 'target'),
+    reads: sum('read', 'done'), readsTarget: sum('read', 'target'),
+    minutes: Math.floor(seconds / 60), minutesTarget: sum('read', 'target') * goal,
+  };
+}
+
+// Data reale del primo sblocco di un traguardo, ricostruita dai dati (mai inventata).
+export function unlockDate(state, id, today) {
+  const ts = trackingStart(state);
+  if (!ts || ts > today) return null;
+  const at = (d) => compute(state, d).achievements.find((a) => a.id === id)?.unlocked;
+  if (!at(today)) return null;
+  const dates = D.rangeISO(ts, today);
+  let lo = 0;
+  let hi = dates.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (at(dates[mid])) hi = mid;
+    else lo = mid + 1;
+  }
+  return dates[lo];
 }
 
 // XP guadagnati in un blocco (settimana): giornate + obiettivi settimanali.
@@ -546,7 +583,7 @@ export function journeySummary(state, j, today) {
     if (s !== 'free' && s !== 'inactive') nightsEligible++;
     if (s === 'done') nights++;
     if (status(state, readH, d, today) === 'done') readDays++;
-    minutes += state.entries.read[d]?.min || 0;
+    minutes += entrySeconds(state.entries.read[d]) / 60;
     if (dayInfo(state, d, today).complete) fullDays++;
   }
   const num = jb.reduce((a, b) => a + b.num, 0);
@@ -580,6 +617,7 @@ export function journeySummary(state, j, today) {
   } else {
     next = { id: 'ripartenza', title: 'Percorso di ripartenza', text: 'Riparti con obiettivi più leggeri: 4 notti e 4 letture a settimana per tutto il mese. La costanza viene prima dell\'intensità.', plan: { sleep: [4, 4, 5, 5], read: [4, 4, 5, 5] } };
   }
+  minutes = Math.floor(minutes);
   return {
     journey: j, from: j.start, to: end, days: dates.length,
     nights, nightsEligible, readDays, minutes, fullDays, consistency,

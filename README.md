@@ -1,4 +1,4 @@
-# MEZZANOTTE 3.1 — sistema di crescita personale
+# MEZZANOTTE 4.0 — The Discipline Experience
 
 PWA gratuita per iPhone per costruire disciplina con due abitudini:
 **a letto entro mezzanotte** e **almeno 5 minuti di lettura** al giorno, in un percorso di 30 giorni.
@@ -6,7 +6,8 @@ PWA gratuita per iPhone per costruire disciplina con due abitudini:
 App: https://playboilelouch.github.io/Mezzanotte/
 
 **Sfida ufficiale: lunedì 30 novembre 2026 (Giorno 1) – martedì 29 dicembre 2026 (Giorno 30).**
-Fase 1: 30 nov – 6 dic · Fase 2: 7–13 dic · Fase 3: 14–20 dic · Fase 4: 21–27 dic · Bilancio: 28–29 dic.
+Fase 1: 30 nov – 6 dic · Fase 2: 7–13 dic · Fase 3: 14–20 dic · Fase 4: 21–27 dic · Finale: 28–29 dic (2 notti e 2 letture).
+Totale obiettivi: 22 notti in orario, 23 giorni di lettura, almeno 115 minuti.
 Prima del 30 novembre l'app mostra una schermata di preparazione con conto alla rovescia: nulla viene conteggiato.
 
 Nessun backend, account, database esterno, analytics, pubblicità o servizio a pagamento.
@@ -14,7 +15,8 @@ Tutti i dati restano sul dispositivo. Costo operativo: 0 €.
 
 ## Principi
 
-- Uso quotidiano in meno di 30 secondi: le due abitudini si completano con un tocco dalla schermata Oggi.
+- Uso quotidiano in meno di 30 secondi: 1 tocco per la lettura («Ho letto 5 minuti»), 2 tocchi per il sonno
+  («A letto ora» + conferma). Il sonno non si completa mai con un tocco anticipato.
 - Gratificazione basata solo sul comportamento reale: XP, livelli e traguardi sono calcolati dalle registrazioni
   (modificarle più volte non duplica nulla). Nessun premio per il tempo passato nell'app.
 - Nessuna dinamica punitiva: saltare un giorno non toglie XP, livello o progressi. Serie e costanza sono separate.
@@ -24,15 +26,18 @@ Tutti i dati restano sul dispositivo. Costo operativo: 0 €.
 
 | Sezione | Contenuto |
 | --- | --- |
-| **Oggi** | Giorno del percorso, livello e barra XP, messaggio contestuale, sonno e lettura con un tocco, routine serale (dalle 22:30), settimana in corso |
-| **Obiettivi** | Percorso in 5 fasi (Inizio, Costanza, Consolidamento, Disciplina, Bilancio), proposte, prossimo traguardo, abitudini |
-| **Progressi** | Costanza (settimana, 4 settimane, per settimana), serie, statistiche di sonno e lettura, calendario mensile, storico |
-| **Profilo** | Livello, XP, 12 traguardi, gestione abitudini, promemoria iOS, preferenze, backup, versione |
+| **Oggi** | Intestazione compatta (data, giorno, emblema del livello, XP mancanti), un solo suggerimento, routine serale a un passo (dalle 23:15), missioni Sonno e Lettura con azioni esplicite, settimana compatta, prossimo traguardo |
+| **Obiettivi** | Percorso con giorni trascorsi e obiettivi raggiunti separati, totali 22/23/115, fase corrente aperta, altre fasi espandibili, prossimo traguardo, proposte |
+| **Progressi** | Notti rispettate, giorni di lettura, minuti, costanza; settimana in corso e settimane passate; grafici con unità e legenda; calendario con simboli; storico |
+| **Profilo** | Emblema del livello, XP totali e nel livello, 14 medaglie premium con requisito, progresso e data di sblocco, abitudini, promemoria iOS, preferenze, backup, versione |
 
-- **Sonno**: entro mezzanotte / dopo mezzanotte, orario a letto e ore di sonno facoltativi. Sabato sera libero
-  (non conta e non interrompe la serie). Obiettivi: 4 → 5 → 5 → 6 notti su 6.
-- **Lettura**: «Ho letto 5 minuti», minuti manuali, timer con pausa e ripresa, titolo del libro, minuti totali.
-  Obiettivi: 4 → 5 → 6 → 6 giorni su 7. Il minimo giornaliero non sale mai da solo: un aumento viene proposto
+- **Sonno**: «A letto ora» apre una conferma e registra l'orario reale solo dopo «Sì, registra». 00:00 è in orario,
+  00:01 in ritardo; fino alle 4:59 la notte appartiene alla sera precedente. Notti passate: entro/dopo, orario e ore
+  facoltativi; un orario non ancora arrivato viene rifiutato. Sabato sera libero (anche se registrato domenica
+  prima delle 5:00). Obiettivi: 4 → 5 → 5 → 6 notti su 6, poi 2 su 2.
+- **Lettura**: «Ho letto 5 minuti», minuti manuali, timer al secondo (5 minuti = almeno 300 s; sessioni sommate;
+  tempo dai timestamp, resiste a blocco schermo e ricarica; scelta del giorno se la lettura attraversa le 5:00).
+  Obiettivi: 4 → 5 → 6 → 6 giorni su 7, poi 2 su 2. Il minimo giornaliero non sale mai da solo: un aumento viene proposto
   solo quando l'abitudine è consolidata.
 - **XP**: +20 per abitudine, +10 per giornata completa, +50 per ogni obiettivo settimanale raggiunto.
   Livelli: Inizio (0), Costruttore (150), Costante (450), Disciplinato (900), Determinato (1500), Inarrestabile (2300), poi oltre.
@@ -49,7 +54,9 @@ site/                 l'app pubblicata
   js/store.js         schema dei dati, migrazioni, import/export (puro)
   js/engine.js        stati, percorso, costanza, XP, livelli, traguardi, proposte (puro)
   js/messages.js      messaggi contestuali da regole locali (puro)
+  js/evening.js       sonno esplicito, routine serale, timer (puro)
   js/views.js         modelli HTML delle schermate
+  js/medals.js        medaglie premium ed emblema del livello (SVG)
   js/app.js           persistenza, azioni, celebrazioni, timer, aggiornamenti
   js/fx.js, icons.js  feedback (aptica dove supportata, suoni opzionali) e icone
   sw.js               service worker: offline e aggiornamento automatico
@@ -58,20 +65,24 @@ tests/fixtures/v1-site  copia dell'app 1.0 per testare l'aggiornamento reale
 tools/                icone, splash screen, screenshot
 ```
 
-## Novità 3.1
+## Novità 4.0
 
-- Avvio ufficiale il 30 novembre: i giorni di prova sono esclusi da percorso, XP e statistiche ma conservati in `trial`.
-- 14 medaglie da collezione, ognuna con materiale e forma propri (bronzo, argento, oro, smalti, perla, ossidiana…).
-- Animazione dedicata agli obiettivi settimanali, riepilogo della settimana, prossimo traguardo nella Home.
-- Routine serale contestuale (tra… / niente nuovi lavori / chiudi i progetti / preparati), nessuna pressione il sabato.
-- Dopo mezzanotte «A letto ora» registra l'orario reale sulla notte giusta.
-- Timer di lettura immersivo e traguardi di lettura basati sui minuti registrati.
-- Barra di stato protetta durante lo scorrimento, contrasto più alto, grafici solo con dati sufficienti,
-  tempo trascorso del percorso separato dagli obiettivi realmente raggiunti.
+- Registrazione del sonno solo con conferma esplicita (rimosso l'orario automatico dopo le 21:00).
+- Routine serale: un solo passaggio per volta (23:15 / 23:30 / 23:45 / dopo mezzanotte), dettagli espandibili, nessun XP.
+- Timer immersivo come la tavola 05; corretto l'arrotondamento: si salvano i secondi effettivi.
+- Home più corta: riepilogo delle settimane spostato in Progressi, in Oggi solo un richiamo di una riga.
+- Celebrazioni raggruppate in un'unica schermata (livello, fase, bilancio) o un'unica notifica; la sera nessuna
+  schermata a tutto schermo; giornata completa: «Hai mantenuto la parola data a te stesso».
+- Medaglie in metallo satinato e smalto (stessi 14 identificatori), emblema del livello con scudo e alloro.
+- Accessibilità: aree di tocco ≥ 44 px, focus gestito nelle finestre (Esc chiude, focus restituito),
+  stati sempre con testo o simbolo, testo in rem che segue la dimensione del testo di iOS.
 
 ## Dati e migrazione
 
-- Schema 3 in `localStorage["mezzanotte:v2"]` (nome della chiave invariato) con copia in IndexedDB.
+- Schema 4 in `localStorage["mezzanotte:v2"]` (nome della chiave invariato) con copia in IndexedDB.
+- Migrazione 3 → 4: i minuti di lettura diventano secondi esatti (`min × 60`, nessun arrotondamento); copia
+  intatta dei dati 3.1 in `mezzanotte:backup-pre-4.0`; idempotente; date di sblocco salvate in `meta.unlocked`
+  (per le medaglie precedenti la data è ricostruita dalle registrazioni, mai inventata).
 - Migrazione 2 → 3 (avvio ufficiale): registrazioni precedenti al 30/11/2026, percorsi di prova e abitudini di prova
   vanno in `trial`; i dati 3.0 originali restano in `mezzanotte:backup-pre-3.1`.
 - Alla prima apertura della 3.0 i dati 1.x (`mezzanotte:v1`) vengono migrati senza perdite; l'originale
@@ -89,7 +100,7 @@ tools/                icone, splash screen, screenshot
 npm test                  # test della logica in 4 fusi orari
 npm run test:e2e          # end-to-end in Chromium con emulazione iPhone (richiede playwright)
 npm run serve             # anteprima locale su http://localhost:8080
-npm run screenshots       # screenshot delle quattro sezioni su più iPhone emulati
+npm run screenshots       # 24 scenari (giorno 1, giorno 10, routine, sonno, timer, celebrazioni, bilancio) su 3 iPhone emulati
 npm run icons             # rigenera icone e splash
 ```
 
@@ -99,7 +110,7 @@ installa e si attiva da solo, e l'app aperta si ricarica sulla nuova versione se
 ## Pubblicazione e ripristino
 
 Il workflow `.github/workflows/pages.yml` esegue tutti i test (unitari ed end-to-end) e pubblica `site/`
-su GitHub Pages a ogni push su `main`. Punti di ripristino: i branch `ripristino-v1.0.0` e `ripristino-v3.0.0` contengono le versioni pubblicate
+su GitHub Pages a ogni push su `main`. Punti di ripristino: i branch `ripristino-v1.0.0`, `ripristino-v3.0.0` e `ripristino-v3.1.0` contengono le versioni pubblicate
 prima dei rispettivi aggiornamenti.
 
 ## Limitazioni

@@ -80,11 +80,11 @@ test('migrazione 1 → 2: nessun dato perso', () => {
   assert.equal(s.entries.sleep['2026-11-22'].ok, true);
   assert.deepEqual(s.entries.sleep['2026-11-23'], { ok: false, bed: '00:40' });
   assert.deepEqual(s.entries.sleep['2026-11-24'], { ok: true });
-  assert.equal(s.entries.read['2026-11-25'].min, 17);
+  assert.equal(s.entries.read['2026-11-25'].sec, 1020);
   // giorni archiviati recuperati; i dati attuali hanno la precedenza
-  assert.equal(s.entries.read['2026-10-02'].min, 8);
+  assert.equal(s.entries.read['2026-10-02'].sec, 480);
   assert.equal(s.entries.sleep['2026-10-02'].ok, true);
-  assert.equal(s.entries.read['2026-11-22'].min, 5);
+  assert.equal(s.entries.read['2026-11-22'].sec, 300);
   // percorsi: archivio + attuale, data iniziale conservata
   assert.equal(s.journeys.length, 2);
   assert.equal(s.journeys[1].start, '2026-11-22');
@@ -98,7 +98,7 @@ test('migrazione 1 → 2: nessun dato perso', () => {
   // ogni registrazione originale è presente nel nuovo formato
   for (const [iso, d] of Object.entries(V1.days)) {
     assert.equal(s.entries.sleep[iso].ok, d.sleep, iso);
-    assert.equal(s.entries.read[iso].min, d.min, iso);
+    assert.equal(s.entries.read[iso].sec, d.min * 60, iso);
   }
 });
 
@@ -121,8 +121,8 @@ test('migrazione di dati 1.x minimi o vuoti', () => {
 
 test('importazione: compatibile con backup 1.x e 2, errori chiari', () => {
   const fromV1 = S.importPayload(JSON.stringify(V1));
-  assert.equal(fromV1.version, 3);
-  assert.equal(fromV1.trial.entries.read['2026-11-24'].min, 20); // giorni di prova conservati a parte
+  assert.equal(fromV1.version, 4);
+  assert.equal(fromV1.trial.entries.read['2026-11-24'].sec, 1200); // giorni di prova conservati a parte
   const roundTrip = S.importPayload(S.exportPayload(fromV1));
   assert.deepEqual(roundTrip.entries, fromV1.entries);
   assert.deepEqual(roundTrip.trial, fromV1.trial);
@@ -143,14 +143,14 @@ test('copia compatibile 1.x e recupero di dati scritti dalla versione precedente
   assert.equal(v1.days['2026-11-23'], undefined); // i giorni di prova non entrano nel percorso
   // la copia è leggibile come 1.x e rimigra agli stessi dati
   const back = S.migrate(JSON.parse(JSON.stringify(v1)));
-  assert.deepEqual(back.entries.read['2026-12-01'], { min: 9 });
+  assert.deepEqual(back.entries.read['2026-12-01'], { sec: 540 });
   assert.equal(back.journeys[0].start, '2026-11-30');
   // se la 1.x scrive dopo la copia, i nuovi dati vengono uniti (solo dall'inizio del percorso)
   s = S.setMeta(s, { v1MirrorAt: v1.updatedAt });
   const newer = { ...v1, days: { ...v1.days, '2026-12-02': { sleep: true, min: 6 }, '2026-11-28': { min: 99 } }, updatedAt: '2099-01-01T00:00:00.000Z' };
   const r = S.mergeNewerV1(s, newer);
   assert.equal(r.merged, true);
-  assert.equal(r.state.entries.read['2026-12-02'].min, 6);
+  assert.equal(r.state.entries.read['2026-12-02'].sec, 360);
   assert.equal(r.state.entries.sleep['2026-12-02'].ok, true);
   assert.equal(r.state.entries.read['2026-11-28'], undefined);
   // copia non più recente: nessuna modifica
@@ -165,7 +165,7 @@ test('avvio ufficiale 30 novembre: dati di prova esclusi ma conservati, percorso
   v2.habits = [...v2.habits, { id: 'prova', type: 'check', name: 'Prova', icon: 'run', color: 'sky', since: '2026-11-25', archivedAt: null, config: { perWeek: 3 } }];
   v2.entries.prova = { '2026-11-25': { done: true } };
   const s = S.migrate(JSON.parse(JSON.stringify(v2)));
-  assert.equal(s.version, 3);
+  assert.equal(s.version, 4);
   assert.equal(s.journeys.length, 1);
   assert.equal(s.journeys[0].start, '2026-11-30');
   assert.deepEqual(s.journeys[0].plan, { sleep: [4, 5, 5, 6], read: [4, 5, 6, 6] });
@@ -173,7 +173,7 @@ test('avvio ufficiale 30 novembre: dati di prova esclusi ma conservati, percorso
   assert.deepEqual(s.entries.read, {});
   // nulla è stato cancellato
   for (const iso of Object.keys(V1.days)) assert.ok(s.trial.entries.read[iso], iso);
-  assert.equal(s.trial.entries.read['2026-10-02'].min, 8);
+  assert.equal(s.trial.entries.read['2026-10-02'].sec, 480);
   assert.equal(s.trial.entries.prova['2026-11-25'].done, true);
   assert.equal(s.trial.journeys.length, 2);
   assert.deepEqual(s.trial.habits, ['prova']);
@@ -187,7 +187,7 @@ test('avvio ufficiale 30 novembre: dati di prova esclusi ma conservati, percorso
   assert.deepEqual(S.migrate(JSON.parse(JSON.stringify(s))), s);
   // registrazioni dal 30 novembre in poi restano nel percorso
   const later = S.migrate({ ...JSON.parse(JSON.stringify(v2)), entries: { ...v2.entries, read: { ...v2.entries.read, '2026-11-30': { min: 7 } } } });
-  assert.equal(later.entries.read['2026-11-30'].min, 7);
+  assert.equal(later.entries.read['2026-11-30'].sec, 420);
   assert.equal(later.trial.entries.read['2026-11-30'], undefined);
 });
 
@@ -289,7 +289,7 @@ test('nuovo percorso: lo storico resta, il precedente si chiude, blocchi parzial
   s = S.startJourney(s, next);
   assert.equal(s.journeys.length, 2);
   assert.equal(s.journeys[0].endedAt, add(START, 9));
-  assert.equal(s.entries.read[START].min, 10);
+  assert.equal(s.entries.read[START].sec, 600);
   const b = E.allBlocks(s, add(next, 3));
   const partial = b.find((x) => x.journeyId === 1 && x.idx === 1);
   assert.equal(partial.to, add(START, 9));
@@ -517,7 +517,7 @@ test('messaggi contestuali basati sui progressi reali', () => {
   const later = E.compute(s, add(START, 5));
   const m2 = M.buildMessages(s, later, new Date(2026, 10, 28, 10, 0)).find((m) => m.id === 'after-miss');
   assert.ok(m2.text.startsWith('Un giorno saltato non cancella nulla'));
-  assert.ok(m2.text.includes('3 notti'));
+  assert.ok(m2.text.includes('Riparti con 5 minuti di lettura oggi')); // piccola azione reale, nessuna colpa
   // sabato
   assert.ok(M.buildMessages(s, later, new Date(2026, 10, 28, 10, 0)).some((m) => m.id === 'saturday'));
   // ordine stabile nello stesso giorno
@@ -528,4 +528,67 @@ test('intervalli di date compatti', () => {
   assert.equal(D.formatRange('2026-11-22', '2026-11-28'), '22–28 nov');
   assert.equal(D.formatRange('2026-11-29', '2026-12-05'), '29 nov – 5 dic');
   assert.equal(D.formatRange('2026-12-30', '2027-01-05'), '30 dic – 5 gen');
+});
+
+// ---------- Schema 4 (Mezzanotte 4.0) ----------
+test('schema 4: la lettura in secondi effettivi, conversione esatta dei minuti 3.x, migrazione idempotente', () => {
+  const v3 = {
+    app: 'mezzanotte', version: 3, habits: [], journeys: [{ id: 1, start: '2026-11-30' }],
+    entries: { sleep: { '2026-11-30': { ok: true, bed: '23:40' } }, read: { '2026-11-30': { min: 17 }, '2026-12-01': { min: 4 } } },
+    trial: { entries: { read: { '2026-11-25': { min: 8 } } }, journeys: [], habits: [], archivedAt: '2026-11-26T10:00:00.000Z' },
+    meta: { seen: { welcome: '3.1.0', level: 2, achievements: ['primo-passo'] } },
+  };
+  const s = S.migrate(structuredClone(v3));
+  assert.equal(s.version, 4);
+  assert.deepEqual(s.entries.read['2026-11-30'], { sec: 1020 });
+  assert.deepEqual(s.entries.read['2026-12-01'], { sec: 240 });
+  assert.deepEqual(s.entries.sleep['2026-11-30'], { ok: true, bed: '23:40' });
+  assert.equal(s.journeys[0].start, '2026-11-30'); // data ufficiale invariata
+  assert.deepEqual(s.trial, v3.trial); // dati di prova conservati così come sono
+  assert.deepEqual(s.meta.seen.achievements, ['primo-passo']); // traguardi già visti conservati
+  assert.equal(s.meta.seen.level, 2);
+  assert.deepEqual(s.migrations.map((m) => `${m.from}→${m.to}`), ['3→4']);
+  const again = S.migrate(JSON.parse(JSON.stringify(s)));
+  assert.deepEqual(again, s);
+  // gli XP restano identici dopo la conversione
+  const before = E.compute(S.migrate({ ...structuredClone(v3) }), '2026-12-01').xp.total;
+  assert.equal(E.compute(s, '2026-12-01').xp.total, before);
+});
+
+test('lettura: 4 min 30 s non valgono 5 minuti, 300 secondi sì; i secondi si sommano tra sessioni', () => {
+  let s = S.startJourney(S.createState(), START);
+  const r = S.habitById(s, 'read');
+  s = S.setEntry(s, 'read', START, { sec: 270 });
+  assert.equal(E.status(s, r, START, START), 'pending');
+  assert.equal(E.status(s, r, START, add(START, 1)), 'partial');
+  assert.equal(E.compute(s, START).xp.total, 0);
+  s = S.setEntry(s, 'read', START, { sec: 270 + 30 });
+  assert.equal(E.status(s, r, START, START), 'done');
+  assert.equal(S.entryMinutes(s.entries.read[START]), 5);
+  // compatibilità: i minuti manuali diventano secondi
+  s = S.setEntry(s, 'read', START, { min: 12 });
+  assert.deepEqual(s.entries.read[START], { sec: 720 });
+  // copia 1.x: minuti interi per difetto
+  s = S.setEntry(s, 'read', START, { sec: 299 });
+  assert.equal(S.toV1(s).days[START].min, 4);
+});
+
+test('totali del percorso ufficiale: 22 notti, 23 letture, almeno 115 minuti', () => {
+  const s = S.startJourney(S.createState(), '2026-11-30');
+  const c = E.compute(s, '2026-12-01');
+  assert.deepEqual(E.journeyTotals(s, c), { nights: 0, nightsTarget: 22, reads: 0, readsTarget: 23, minutes: 0, minutesTarget: 115 });
+  const s2 = S.setEntry(S.setEntry(s, 'read', '2026-11-30', { sec: 400 }), 'sleep', '2026-11-30', { ok: true });
+  const t = E.journeyTotals(s2, E.compute(s2, '2026-12-01'));
+  assert.equal(t.nights, 1);
+  assert.equal(t.reads, 1);
+  assert.equal(t.minutes, 6);
+});
+
+test('data di sblocco ricostruita dai dati reali, mai inventata', () => {
+  let s = S.startJourney(S.createState(), '2026-11-30');
+  assert.equal(E.unlockDate(s, 'primo-passo', '2026-12-03'), null);
+  s = S.setEntry(s, 'read', '2026-12-02', { sec: 300 });
+  s = S.setEntry(s, 'sleep', '2026-12-01', { ok: true });
+  assert.equal(E.unlockDate(s, 'primo-passo', '2026-12-03'), '2026-12-01');
+  assert.equal(E.unlockDate(s, 'prima-giornata', '2026-12-03'), null);
 });

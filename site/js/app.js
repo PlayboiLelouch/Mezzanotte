@@ -1,16 +1,18 @@
-// MEZZANOTTE 3 — applicazione: persistenza sicura, azioni, rendering, celebrazioni.
+// MEZZANOTTE 4 — applicazione: persistenza sicura, azioni, rendering, celebrazioni.
 import * as D from './core.js';
 import * as S from './store.js';
 import * as E from './engine.js';
 import * as M from './messages.js';
+import * as N from './evening.js';
 import * as V from './views.js';
 import * as FX from './fx.js';
 import { I } from './icons.js';
 import { medalDefs } from './medals.js';
 
-const VERSION = '3.1.0';
+const VERSION = '4.0.0';
 const TIMER_KEY = 'mezzanotte:timer';
 const KEY_BEFORE_RESET = 'mezzanotte:backup-prima-del-reset';
+const DAY_DONE_MSG = 'Hai mantenuto la parola data a te stesso';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const isStandalone = () => window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
@@ -66,7 +68,7 @@ async function keepCopy(key, raw) {
   await idb.set(key, raw);
 }
 
-// Ordine di caricamento: formato 2 → copia in IndexedDB → formato 1 (migrazione). Nulla viene cancellato.
+// Ordine di caricamento: formato 2+ → copia in IndexedDB → formato 1 (migrazione). Nulla viene cancellato.
 async function loadState() {
   const tryParse = (raw) => { try { return S.migrate(JSON.parse(raw)); } catch { return null; } };
   let s = null;
@@ -76,8 +78,12 @@ async function loadState() {
     s = tryParse(v2);
     if (s) {
       source = 'v2';
-      // dati della 3.0 (schema 2): copia intatta prima dell'avvio ufficiale della 3.1
-      try { if (JSON.parse(v2).version < 3) await keepCopy(S.KEY_PRE_31, v2); } catch { /* ignora */ }
+      // copie intatte prima di ogni migrazione di schema (punti di ripristino locali)
+      try {
+        const ver = JSON.parse(v2).version;
+        if (ver < 3) await keepCopy(S.KEY_PRE_31, v2);
+        if (ver < 4) await keepCopy(S.KEY_PRE_40, v2);
+      } catch { /* ignora */ }
     }
   }
   const v1 = lsGet(S.KEY_V1) || (await idb.get(S.KEY_V1));
@@ -109,7 +115,7 @@ function save() {
   idb.set(S.KEY_V1, v1);
 }
 
-// ---------- Timer di lettura (sopravvive alla chiusura dell'app) ----------
+// ---------- Timer di lettura (sopravvive a chiusura, blocco schermo e ricarica) ----------
 function getTimer() {
   try {
     const t = JSON.parse(lsGet(TIMER_KEY) || 'null');
@@ -126,7 +132,6 @@ function setTimer(t) {
     else localStorage.removeItem(TIMER_KEY);
   } catch { /* ignora */ }
 }
-const timerElapsed = (t) => (t ? t.acc + (t.since ? Date.now() - t.since : 0) : 0);
 
 // ---------- Stato ----------
 let state = S.createState();
@@ -142,6 +147,11 @@ const ui = {
   draft: null,
   lastXp: null,
   pop: null,
+  dayDone: false,
+  glow: false,
+  routineOpen: false,
+  routineKey: null,
+  saving: false,
   timerGoalNotified: false,
 };
 
@@ -176,6 +186,7 @@ function commit(next, fb = null) {
   celebrate();
 }
 
+// A) abitudine completata: microanimazione breve e +XP. B) giornata completa: le schede si illuminano.
 function feedback(prevState, prev, { el, habit, iso }) {
   if (!habit || !iso) return;
   const h = S.habitById(state, habit);
@@ -185,25 +196,25 @@ function feedback(prevState, prev, { el, habit, iso }) {
     const dayBefore = E.dayInfo(prevState, iso, today).complete;
     const dayAfter = E.dayInfo(state, iso, today).complete;
     const gained = c.xp.total - prev.xp.total;
-    ui.pop = `${habit}:${iso}`;
+    ui.pop = habit;
     if (dayAfter && !dayBefore) {
+      ui.dayDone = true;
+      ui.glow = iso === today;
       FX.haptic('success');
       FX.sound('full');
-      requestAnimationFrame(() => {
-        const target = document.querySelector(`[data-action="habit-check"][data-habit="${habit}"][data-iso="${iso}"]`) || el;
-        FX.burst(target);
-      });
     } else {
       FX.haptic('light');
       FX.sound('done');
     }
-    if (gained > 0) FX.floatText(el, `+${gained} XP`, `t-${h.color}`);
+    if (gained > 0 && el && el.isConnected) FX.floatText(el, `+${gained} XP`, `t-${h.color}`);
   } else if (before !== after) {
     FX.haptic('light');
   }
 }
 
-// ---------- Celebrazioni (traguardi, livelli, fasi) ----------
+// ---------- Celebrazioni ----------
+// Gli eventi simultanei diventano UNA sola schermata (livello, fase, bilancio) o UNA sola notifica.
+// Mai durante una sessione di lettura; la sera nessuna schermata a tutto schermo.
 const overlayQueue = [];
 let overlayOpen = false;
 const toastQueue = [];
@@ -230,8 +241,11 @@ function goalKeys() {
   return out;
 }
 
+const isNight = (now = new Date()) => now.getHours() >= 22 || now.getHours() < D.DAY_CUTOFF_HOUR;
+
 function celebrate() {
   if (!state.journeys.length || !state.meta.seen.welcome) return;
+  if (ui.sheet?.type === 'timer') return; // durante la lettura nessuna celebrazione: arriva alla chiusura del timer
   const seen = state.meta.seen;
   const phases = c.blocks.filter((b) => b.phase && b.achieved && b.timing !== 'future' && !seen.phases.includes(b.key));
   const achs = c.achievements.filter((a) => a.unlocked && !seen.achievements.includes(a.id));
@@ -242,7 +256,10 @@ function celebrate() {
   const phaseKeys = new Set(phases.map((b) => b.key));
   const milestones = E.readingMilestone(c.read.totalMinutes).reached.filter((m) => !seen.goals.includes(`lettura:${m}`));
   if (!phases.length && !achs.length && !levelUp && !summary && !goals.length && !milestones.length) return;
+  const unlocked = { ...(state.meta.unlocked || {}) };
+  for (const a of achs) if (!unlocked[a.id]) unlocked[a.id] = today;
   state = S.setMeta(state, {
+    unlocked,
     seen: {
       phases: [...seen.phases, ...phases.map((b) => b.key)],
       achievements: [...seen.achievements, ...achs.map((a) => a.id)],
@@ -252,57 +269,87 @@ function celebrate() {
     },
   });
   save();
-  // obiettivo settimanale di una singola abitudine: animazione dedicata (se la fase intera è completata, c'è già la sua schermata)
+  const majors = [];
+  if (summary) majors.push({ type: 'summary', journey: j.id });
+  for (const b of phases) majors.push({ type: 'phase', block: b });
+  if (levelUp) majors.push({ type: 'level', level: levelUp });
+  const minors = [];
+  for (const a of achs) minors.push({ type: 'achievement', a });
   for (const k of goals) {
     const bkey = k.slice(0, k.lastIndexOf(':'));
     const hid = k.slice(k.lastIndexOf(':') + 1);
-    if (phaseKeys.has(bkey)) continue;
+    if (phaseKeys.has(bkey)) continue; // la fase completa ha già la sua schermata
     const b = c.blocks.find((x) => x.key === bkey);
     const h = S.habitById(state, hid);
-    if (b && h) toastQueue.push({ cls: 'goal-toast', html: V.goalToast(h, b.habits[hid]), action: 'open-week', key: bkey });
+    if (b && h) minors.push({ type: 'goal', h, hp: b.habits[hid], key: bkey });
   }
-  for (const m of milestones.slice(-1)) toastQueue.push({ cls: 'goal-toast', html: V.milestoneToast(m) });
-  for (const b of phases) overlayQueue.push({ cls: 'ov-phase-wrap', html: V.overlayPhase(state, b), fx: 'full' });
-  if (levelUp) overlayQueue.push({ cls: 'ov-level-wrap', html: V.overlayLevel(c, levelUp), fx: 'level' });
-  for (const a of achs) toastQueue.push({ html: V.achievementToast(a), action: 'open-achievement', id: a.id });
-  if (summary) overlayQueue.push({ sheet: { type: 'summary', journey: j.id } });
+  if (milestones.length) minors.push({ type: 'milestone', m: milestones[milestones.length - 1] });
+  if (majors.length && !isNight()) {
+    const main = majors.find((x) => x.type === 'summary') || majors.find((x) => x.type === 'phase') || majors[0];
+    overlayQueue.push({ celebration: { main, extras: [...majors.filter((x) => x !== main), ...minors] } });
+  } else {
+    const items = [...majors, ...minors];
+    const one = items.length === 1 ? items[0] : null;
+    toastQueue.push({
+      html: V.rewardToast(items, majors.length > 0),
+      action: one?.type === 'achievement' ? 'open-achievement' : one?.type === 'goal' ? 'open-week' : 'goto',
+      id: one?.a?.id, key: one?.key, tab: one ? null : 'profile',
+      cls: one && one.type !== 'achievement' ? 'goal-toast' : '',
+    });
+  }
   nextOverlay();
   nextAchToast();
 }
 
+function setBackgroundInert(on) {
+  for (const el of [$('#app'), ...document.querySelectorAll('.status-shade')]) {
+    if (!el) continue;
+    if (on) el.setAttribute('inert', '');
+    else el.removeAttribute('inert');
+  }
+}
+
+let overlayReturn = null;
 function nextOverlay() {
   // le celebrazioni a schermo intero non interrompono una scheda aperta: compaiono alla chiusura
   if (overlayOpen || !overlayQueue.length || ui.sheet) return;
   const item = overlayQueue.shift();
-  if (item.sheet) {
-    openSheet(item.sheet);
-    return;
-  }
   overlayOpen = true;
+  overlayReturn = document.activeElement;
   const wrap = document.createElement('div');
-  wrap.className = `overlay ${item.cls || ''}`;
+  wrap.className = `overlay ${item.cls || (item.celebration ? `ov-${item.celebration.main.type}-wrap` : '')}`;
   wrap.setAttribute('role', 'dialog');
   wrap.setAttribute('aria-modal', 'true');
-  wrap.innerHTML = item.html;
+  wrap.setAttribute('aria-labelledby', 'ov-title');
+  wrap.innerHTML = item.celebration ? V.overlayCelebration(ctx(), item.celebration) : item.html;
   document.body.appendChild(wrap);
-  requestAnimationFrame(() => wrap.classList.add('show'));
-  if (item.fx) {
+  setBackgroundInert(true);
+  requestAnimationFrame(() => {
+    wrap.classList.add('show');
+    wrap.querySelector('.btn')?.focus({ preventScroll: true });
+  });
+  if (item.celebration) {
     FX.haptic('success');
-    FX.sound(item.fx);
+    FX.sound(item.celebration.main.type === 'level' ? 'level' : 'full');
   }
-  const close = () => {
+  const close = (then) => {
     wrap.classList.remove('show');
     setTimeout(() => wrap.remove(), 260);
     overlayOpen = false;
+    setBackgroundInert(!!ui.sheet);
+    if (overlayReturn?.isConnected) overlayReturn.focus({ preventScroll: true });
+    if (then) then();
     setTimeout(() => { nextOverlay(); nextAchToast(); }, 160);
   };
+  wrap._close = close;
   wrap.addEventListener('click', (e) => {
-    if (e.target === wrap || e.target.closest('[data-action="ov-close"]')) close();
+    if (e.target.closest('[data-action="ov-summary"]')) close(() => openSheet({ type: 'summary', journey: item.celebration.main.journey }));
+    else if (e.target === wrap || e.target.closest('[data-action="ov-close"]')) close();
   });
 }
 
 function nextAchToast() {
-  if (achToastOpen || overlayOpen || !toastQueue.length) return;
+  if (achToastOpen || overlayOpen || !toastQueue.length || ui.sheet?.type === 'timer') return;
   const t = toastQueue.shift();
   achToastOpen = true;
   const el = document.createElement('button');
@@ -311,6 +358,10 @@ function nextAchToast() {
   if (t.action) el.dataset.action = t.action;
   if (t.id) el.dataset.id = t.id;
   if (t.key) el.dataset.key = t.key;
+  if (t.tab) {
+    el.dataset.tab = t.tab;
+    el.dataset.anchor = 'achievements';
+  }
   el.innerHTML = t.html;
   document.body.appendChild(el);
   requestAnimationFrame(() => el.classList.add('show'));
@@ -319,7 +370,7 @@ function nextAchToast() {
   setTimeout(() => {
     el.classList.remove('show');
     setTimeout(() => { el.remove(); achToastOpen = false; nextAchToast(); }, 400);
-  }, 3400);
+  }, 3600);
 }
 
 // ---------- Rendering ----------
@@ -332,7 +383,7 @@ const TABS = [
 
 function shell() {
   $('#app').innerHTML = `${TABS.map((t) => `<section class="view" id="view-${t.id}" aria-label="${t.label}"><div class="view-inner"></div></section>`).join('')}
-    <nav class="tabbar" role="tablist">${TABS.map((t) => `<button class="tab" role="tab" data-action="goto" data-tab="${t.id}" aria-label="${t.label}">${t.icon}<span>${t.label}</span></button>`).join('')}</nav>`;
+    <nav class="tabbar" aria-label="Sezioni">${TABS.map((t) => `<button class="tab" data-action="goto" data-tab="${t.id}">${t.icon}<span>${t.label}</span></button>`).join('')}</nav>`;
 }
 
 function render() {
@@ -354,7 +405,8 @@ function render() {
   document.querySelectorAll('.tab').forEach((b) => {
     const on = b.dataset.tab === ui.tab;
     b.classList.toggle('active', on);
-    b.setAttribute('aria-selected', on);
+    if (on) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
   });
   if (ui.sheet) renderSheet();
   runAnimations();
@@ -375,9 +427,14 @@ function afterRender() {
   }
   ui.lastXp = c.xp.total;
   if (ui.pop) {
-    const [habit, iso] = ui.pop.split(':');
-    document.querySelectorAll(`[data-action="habit-check"][data-habit="${habit}"][data-iso="${iso}"]`).forEach((b) => b.classList.add('pop'));
+    document.querySelectorAll(`#view-today .mission[data-card="${ui.pop}"]`).forEach((m) => m.classList.add('pop'));
     ui.pop = null;
+  }
+  if (ui.glow) {
+    ui.glow = false;
+    const ms = document.querySelectorAll('#view-today .mission');
+    ms.forEach((m) => m.classList.add('glow'));
+    setTimeout(() => ms.forEach((m) => m.classList.remove('glow')), 1600);
   }
 }
 
@@ -410,18 +467,33 @@ function switchTab(id, anchor) {
   FX.haptic('light');
 }
 
-// ---------- Bottom sheet ----------
+// ---------- Bottom sheet (focus gestito: entra nella scheda e torna al pulsante d'origine) ----------
+let sheetOpener = null;
+const OPENER_KEYS = ['action', 'iso', 'habit', 'id', 'key', 'focus', 'tab'];
+function describe(el) {
+  if (!el || !el.dataset || !el.dataset.action) return null;
+  return OPENER_KEYS.filter((k) => el.dataset[k]).map((k) => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join('');
+}
+
 function openSheet(sheet) {
+  const fresh = !ui.sheet;
+  if (fresh) sheetOpener = describe(document.activeElement?.closest?.('[data-action]'));
   ui.sheet = sheet;
   if (!$('.sheet')) {
-    document.body.insertAdjacentHTML('beforeend', '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true"><div class="sheet-inner"></div></div>');
+    document.body.insertAdjacentHTML('beforeend', '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1"><div class="sheet-inner"></div></div>');
     attachSheetDrag($('.sheet'));
   }
+  setBackgroundInert(true);
   renderSheet();
   $('.sheet').scrollTop = 0;
   requestAnimationFrame(() => requestAnimationFrame(() => {
     $('.sheet-backdrop')?.classList.add('show');
     $('.sheet')?.classList.add('show');
+    const title = $('#sheet-title');
+    if (title) {
+      title.setAttribute('tabindex', '-1');
+      title.focus({ preventScroll: true });
+    } else $('.sheet')?.focus({ preventScroll: true });
   }));
 }
 
@@ -432,6 +504,8 @@ function renderSheet() {
   const x = ctx();
   let html = '';
   if (s.type === 'day') html = V.sheetDay(x, s.iso, s.focus);
+  else if (s.type === 'bed') html = V.sheetBed(x);
+  else if (s.type === 'sleep') html = V.sheetSleep(x);
   else if (s.type === 'timer') html = V.sheetTimer(x);
   else if (s.type === 'achievement') html = V.sheetAchievement(x, s.id);
   else if (s.type === 'habit') html = V.sheetHabit(x, s.id);
@@ -445,12 +519,16 @@ function renderSheet() {
     const j = state.journeys.find((y) => y.id === s.journey) || c.journey;
     html = V.sheetSummary(x, E.journeySummary(state, j, today));
   }
-  // conserva il focus su un campo di testo durante il rendering
+  // conserva il focus durante il rendering (campo di testo o pulsante equivalente)
   const active = document.activeElement;
-  const keep = active && inner.contains(active) && active.id ? active.id : null;
+  const inside = active && inner.contains(active);
+  const keepId = inside && active.id ? active.id : null;
+  const keepSel = inside && !keepId ? describe(active.closest('[data-action]')) : null;
   inner.innerHTML = html;
   $('.sheet').dataset.type = s.type;
-  if (keep) document.getElementById(keep)?.focus();
+  if (keepId) document.getElementById(keepId)?.focus({ preventScroll: true });
+  else if (keepSel) (inner.querySelector(keepSel) || $('#sheet-title'))?.focus({ preventScroll: true });
+  else if (inside) $('#sheet-title')?.focus({ preventScroll: true });
   runAnimations(inner);
   tick();
 }
@@ -467,15 +545,20 @@ function closeSheet() {
   bd?.classList.remove('show');
   setTimeout(() => { if (!ui.sheet) { sheet.remove(); bd?.remove(); } }, 380);
   if (wasType === 'catchup') ui.away = null;
+  setBackgroundInert(false);
   render();
-  setTimeout(nextOverlay, 400);
+  const back = sheetOpener ? document.querySelector(`#app ${sheetOpener}`) : null;
+  sheetOpener = null;
+  back?.focus({ preventScroll: true });
+  if (wasType === 'timer') celebrate();
+  setTimeout(() => { nextOverlay(); nextAchToast(); }, 400);
 }
 
 function attachSheetDrag(sheet) {
   let y0 = null;
   let dy = 0;
   sheet.addEventListener('touchstart', (e) => {
-    if (sheet.scrollTop > 0 || e.target.closest('input, textarea')) return;
+    if (sheet.scrollTop > 0 || e.target.closest('input, textarea') || sheet.dataset.type === 'timer') return;
     y0 = e.touches[0].clientY;
     dy = 0;
     sheet.style.transition = 'none';
@@ -494,23 +577,52 @@ function attachSheetDrag(sheet) {
   });
 }
 
+// Tab resta dentro la finestra in primo piano; Esc la chiude.
+function onKey(e) {
+  const layer = $('.dialog-wrap') || $('.overlay.show') || (ui.sheet ? $('.sheet') : null);
+  if (!layer) return;
+  if (e.key === 'Escape') {
+    if (layer.classList.contains('overlay')) layer._close?.();
+    else if (layer.classList.contains('sheet')) closeSheet();
+    return;
+  }
+  if (e.key !== 'Tab') return;
+  const f = [...layer.querySelectorAll('button:not([disabled]), input, textarea, select, summary, [tabindex="0"]')].filter((x) => x.offsetParent !== null);
+  if (!f.length) return;
+  const first = f[0];
+  const last = f[f.length - 1];
+  if (e.shiftKey && (document.activeElement === first || !layer.contains(document.activeElement))) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (document.activeElement === last || !layer.contains(document.activeElement))) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 // ---------- Dialog e toast ----------
 function dialog({ title, text = '', actions, textarea = false }) {
   return new Promise((resolve) => {
+    const back = document.activeElement;
     const wrap = document.createElement('div');
     wrap.className = 'dialog-wrap';
-    wrap.innerHTML = `<div class="dialog" role="alertdialog" aria-modal="true"><div class="body"><h3>${V.esc(title)}</h3>${text ? `<p>${text}</p>` : ''}
-      ${textarea ? '<textarea placeholder="Incolla qui il backup…" spellcheck="false"></textarea>' : ''}</div>
-      <div class="actions">${actions.map((a, i) => `<button data-i="${i}" class="${a.style || ''}">${V.esc(a.label)}</button>`).join('')}</div></div>`;
+    wrap.innerHTML = `<div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-t"><div class="body"><h3 id="dlg-t">${V.esc(title)}</h3>${text ? `<p>${text}</p>` : ''}
+      ${textarea ? '<textarea placeholder="Incolla qui il backup…" spellcheck="false" aria-label="Backup"></textarea>' : ''}</div>
+      <div class="actions ${actions.length > 2 ? 'stack' : ''}">${actions.map((a, i) => `<button data-i="${i}" class="${a.style || ''}">${V.esc(a.label)}</button>`).join('')}</div></div>`;
     document.body.appendChild(wrap);
-    requestAnimationFrame(() => wrap.classList.add('show'));
+    requestAnimationFrame(() => {
+      wrap.classList.add('show');
+      (wrap.querySelector('textarea') || wrap.querySelector('button.strong') || wrap.querySelector('button'))?.focus();
+    });
     wrap.addEventListener('click', (e) => {
       const b = e.target.closest('button[data-i]');
       if (!b) return;
+      e.stopPropagation();
       const a = actions[Number(b.dataset.i)];
       const val = textarea ? { value: a.value, text: $('textarea', wrap).value } : a.value;
       wrap.classList.remove('show');
       setTimeout(() => wrap.remove(), 220);
+      if (back?.isConnected) back.focus({ preventScroll: true });
       resolve(val);
     });
   });
@@ -523,22 +635,27 @@ function toast(msg, icon = I.check, action) {
     el = document.createElement('div');
     el.className = 'toast';
     el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
     document.body.appendChild(el);
   }
-  el.innerHTML = `<span class="ti">${icon}</span><span>${V.esc(msg)}</span>${action ? `<button>${V.esc(action.label)}</button>` : ''}`;
+  el.innerHTML = `<span class="ti">${icon}</span><span class="tm">${V.esc(msg)}</span>${action ? `<button>${V.esc(action.label)}</button>` : ''}`;
   if (action) $('button', el).onclick = () => { el.classList.remove('show'); action.run(); };
   requestAnimationFrame(() => el.classList.add('show'));
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), action ? 4500 : 2200);
+  toastTimer = setTimeout(() => el.classList.remove('show'), action ? 5000 : 2400);
 }
 
 // ---------- Registrazioni ----------
+// Ogni registrazione è annullabile; la giornata completa mostra il suo messaggio (nessuna schermata).
 function record(habitId, iso, patch, el, { undo = false, label } = {}) {
   const prevEntry = state.entries[habitId]?.[iso] ? { ...state.entries[habitId][iso] } : null;
+  ui.dayDone = false;
   commit(S.setEntry(state, habitId, iso, patch), { el, habit: habitId, iso });
-  if (undo) {
-    toast(label || 'Registrato', I.check, { label: 'Annulla', run: () => commit(S.restoreEntry(state, habitId, iso, prevEntry)) });
-  }
+  const msg = ui.dayDone ? DAY_DONE_MSG : label;
+  const ic = ui.dayDone ? I.star : I.check;
+  ui.dayDone = false;
+  if (undo) toast(msg || 'Registrato', ic, { label: 'Annulla', run: () => commit(S.restoreEntry(state, habitId, iso, prevEntry)) });
+  else if (msg !== label) toast(msg, ic);
 }
 
 function checkHabit(habitId, iso, el) {
@@ -550,18 +667,12 @@ function checkHabit(habitId, iso, el) {
     return;
   }
   if (h.type === 'bedtime') {
-    const now = new Date();
-    const patch = { ok: true };
-    let label = 'Sonno registrato: entro mezzanotte';
-    if (iso === today && now.getHours() >= 21) {
-      patch.bed = D.nowTime(now);
-      label = `A letto alle ${patch.bed}: entro mezzanotte`;
-    }
-    record(habitId, iso, patch, el, { undo: true, label });
+    // il sonno non si completa mai con un semplice tocco: serve la conferma esplicita
+    openSheet({ type: 'bed', iso });
   } else if (h.type === 'duration') {
-    const cur = state.entries[habitId]?.[iso]?.min || 0;
-    const goal = E.goalMinOn(h, iso);
-    record(habitId, iso, { min: Math.max(cur, goal) }, el, { undo: true, label: `${h.name}: ${Math.max(cur, goal)} minuti` });
+    const cur = S.entrySeconds(state.entries[habitId]?.[iso]);
+    const goal = E.goalMinOn(h, iso) * 60;
+    record(habitId, iso, { sec: Math.max(cur, goal) }, el, { undo: true, label: `${h.name}: ${N.secLabel(Math.max(cur, goal))}` });
   } else {
     record(habitId, iso, { done: true }, el, { undo: true, label: `${h.name}: fatto` });
   }
@@ -639,6 +750,9 @@ const goalDialog = (n, unit) => dialog({
   actions: [{ label: 'Annulla', value: false }, { label: 'Conferma', value: true, style: 'strong' }],
 });
 
+const secOf = (habit, iso) => S.entrySeconds(state.entries[habit]?.[iso]);
+const sleepDeadline = () => S.habitById(state, 'sleep')?.config.deadline || '00:00';
+
 const actions = {
   goto: (el) => switchTab(el.dataset.tab, el.dataset.anchor),
   'progress-tab': (el) => { ui.progressTab = el.dataset.id; FX.haptic('light'); render(); },
@@ -646,15 +760,32 @@ const actions = {
   'cal-next': () => { const d = new Date(ui.calMonth.y, ui.calMonth.m + 1, 1); ui.calMonth = { y: d.getFullYear(), m: d.getMonth() }; render(); },
   'history-more': () => { ui.historyLimit += 60; render(); },
   'open-day': (el) => openSheet({ type: 'day', iso: el.dataset.iso, focus: el.dataset.focus || null }),
+  'open-sleep': () => openSheet({ type: 'sleep' }),
   'close-sheet': () => closeSheet(),
   'habit-check': (el) => checkHabit(el.dataset.habit, el.dataset.iso, el),
+  'routine-toggle': () => { ui.routineOpen = !ui.routineOpen; render(); },
+  // «A letto ora»: apre solo la conferma. Nessun dato e nessun XP finché non si conferma.
+  'bed-ask': () => openSheet({ type: 'bed' }),
+  'bed-confirm': (el) => {
+    if (ui.sheet?.type !== 'bed') return; // doppio tocco: la registrazione è già avvenuta
+    const b = N.bedNow(new Date(), sleepDeadline());
+    ui.sheet = null;
+    closeSheet();
+    const label = D.isSaturday(b.iso) ? `A letto alle ${b.time}: sabato libero, annotato` : b.ok ? `A letto alle ${b.time}: in orario` : `A letto alle ${b.time}: dopo mezzanotte`;
+    record('sleep', b.iso, { bed: b.time }, el, { undo: true, label });
+  },
   'sleep-set': (el) => {
     const iso = el.dataset.iso;
     const val = el.dataset.val === '1';
+    if (!N.canDeclare(iso, val)) {
+      toast(val ? 'Per stanotte tocca «A letto ora» quando sei davvero a letto' : 'Mezzanotte non è ancora passata', I.info);
+      return;
+    }
     const cur = state.entries.sleep[iso]?.ok;
     if (cur === val && ui.sheet) record('sleep', iso, { ok: null, bed: null }, el);
-    else record('sleep', iso, { ok: val }, el, { undo: !ui.sheet, label: val ? 'Sonno registrato: entro mezzanotte' : 'Registrato: dopo mezzanotte' });
+    else record('sleep', iso, { ok: val }, el, { undo: !ui.sheet || ui.sheet.type === 'catchup', label: val ? 'Notte registrata: entro mezzanotte' : 'Notte registrata: dopo mezzanotte' });
   },
+  'sleep-clear': (el) => record('sleep', el.dataset.iso, { ok: null, bed: null, hours: null }, el, { undo: true, label: 'Registrazione della notte annullata' }),
   'clear-bed': (el) => record('sleep', el.dataset.iso, { bed: null }, el),
   'hours-step': (el) => {
     const iso = el.dataset.iso;
@@ -666,14 +797,14 @@ const actions = {
   'hours-clear': (el) => record('sleep', el.dataset.iso, { hours: null }, el),
   'min-step': (el) => {
     const { habit, iso } = el.dataset;
-    const cur = state.entries[habit]?.[iso]?.min || 0;
+    const curMin = secOf(habit, iso) / 60;
     const delta = Number(el.dataset.val);
-    const next = delta > 0 ? Math.floor(cur / 5) * 5 + 5 : Math.max(0, Math.ceil(cur / 5) * 5 - 5);
-    record(habit, iso, { min: next || null }, el);
+    const next = delta > 0 ? Math.floor(curMin / 5) * 5 + 5 : Math.max(0, Math.ceil(curMin / 5) * 5 - 5);
+    record(habit, iso, { sec: next ? next * 60 : null }, el);
   },
   'min-add': (el) => {
     const { habit, iso } = el.dataset;
-    record(habit, iso, { min: (state.entries[habit]?.[iso]?.min || 0) + Number(el.dataset.val) }, el);
+    record(habit, iso, { sec: secOf(habit, iso) + Number(el.dataset.val) * 60 }, el);
   },
   'check-set': (el) => {
     const { habit, iso } = el.dataset;
@@ -683,29 +814,23 @@ const actions = {
   },
   'catchup-read': (el) => {
     const iso = el.dataset.iso;
-    const h = S.habitById(state, 'read');
-    const cur = state.entries.read[iso]?.min || 0;
-    const goal = E.goalMinOn(h, iso);
-    record('read', iso, { min: cur >= goal ? null : goal }, el);
+    const goal = E.goalMinOn(S.habitById(state, 'read'), iso) * 60;
+    record('read', iso, { sec: secOf('read', iso) >= goal ? null : goal }, el);
   },
   'catchup-done': () => { ui.away = null; closeSheet(); },
-  // dopo mezzanotte: l'orario reale viene associato alla notte giusta (il giorno logico, fino alle 5:00)
-  'bed-now': (el) => {
-    const iso = el.dataset.iso;
-    const bed = D.nowTime(new Date());
-    record('sleep', iso, { bed }, el, { undo: true, label: `A letto alle ${bed}: registrato sulla notte di ${D.WEEKDAYS_LONG[D.weekday(iso)]}` });
-  },
   'open-week': (el) => openSheet({ type: 'week', key: el.dataset.key }),
   'recap-dismiss': (el) => {
     state = S.setMeta(state, { seen: { ...state.meta.seen, recaps: [...state.meta.seen.recaps, el.dataset.key] } });
     save();
     render();
+    $('#view-today .large-title')?.focus?.();
   },
   'open-catchup': () => openSheet({ type: 'catchup' }),
   'away-dismiss': () => { ui.away = null; render(); },
-  // timer
+  // ---------- timer: tempo dai timestamp, secondi effettivi, nessun doppio salvataggio ----------
   'open-timer': () => openSheet({ type: 'timer' }),
   'timer-start': () => {
+    if (getTimer()) return renderSheet();
     setTimer({ habit: 'read', iso: today, acc: 0, since: Date.now() });
     ui.timerGoalNotified = false;
     FX.haptic('light');
@@ -713,44 +838,69 @@ const actions = {
   },
   'timer-pause': () => {
     const t = getTimer();
-    if (t && t.since) setTimer({ ...t, acc: timerElapsed(t), since: null });
+    if (t) setTimer(N.pauseTimer(t));
     FX.haptic('light');
     render();
   },
   'timer-resume': () => {
     const t = getTimer();
-    if (t && !t.since) setTimer({ ...t, since: Date.now() });
+    if (t) setTimer(N.resumeTimer(t));
     FX.haptic('light');
     render();
   },
-  'timer-finish': (el) => {
-    const t = getTimer();
-    setTimer(null);
-    if (!t) return render();
-    const ms = timerElapsed(t);
-    const add = ms < 30000 ? 0 : Math.max(1, Math.round(ms / 60000));
-    if (!add) {
-      render();
-      toast('Sessione troppo breve per essere salvata', I.info);
-      return;
+  'timer-finish': async (el) => {
+    if (ui.saving) return;
+    ui.saving = true;
+    try {
+      let t = getTimer();
+      if (!t) return render();
+      t = N.pauseTimer(t); // il tempo si ferma mentre si sceglie
+      setTimer(t);
+      const sec = N.timerSeconds(t);
+      if (sec < 1) {
+        setTimer(null);
+        render();
+        return;
+      }
+      let iso = t.iso;
+      if (N.timerCrossesDay(t)) {
+        // la lettura è iniziata prima delle 5:00 di un altro giorno logico: decide l'utente, una sola volta
+        iso = await dialog({
+          title: 'A quale giorno va la lettura?',
+          text: `La sessione di ${N.secLabel(sec)} è iniziata ${D.WEEKDAYS_LONG[D.weekday(t.iso)]} ed è terminata dopo le 5:00. Viene contata una sola volta.`,
+          actions: [{ label: cap(D.formatDateShort(t.iso)), value: t.iso }, { label: `Oggi, ${D.formatDateShort(today)}`, value: today, style: 'strong' }],
+        });
+      }
+      if (!getTimer()) return; // già salvata
+      setTimer(null);
+      ui.timerGoalNotified = false;
+      ui.sheet = null;
+      closeSheet();
+      record('read', iso, { sec: secOf('read', iso) + sec }, el, { undo: true, label: `${N.secLabel(sec)} di lettura salvati` });
+    } finally {
+      ui.saving = false;
     }
-    ui.sheet = null;
-    closeSheet();
-    record('read', t.iso, { min: (state.entries.read[t.iso]?.min || 0) + add }, el);
-    toast(`+${add} min di lettura salvati`, I.book);
   },
   'timer-discard': async () => {
     const t = getTimer();
-    if (t && timerElapsed(t) > 60000) {
-      const ok = await dialog({ title: 'Annullare la sessione?', text: 'I minuti di questa sessione non verranno salvati.', actions: [{ label: 'No', value: false }, { label: 'Annulla sessione', value: true, style: 'destructive' }] });
+    if (t && N.timerElapsed(t) > 60000) {
+      const ok = await dialog({ title: 'Annullare la sessione?', text: 'Il tempo di questa sessione non verrà salvato.', actions: [{ label: 'No', value: false, style: 'strong' }, { label: 'Annulla sessione', value: true, style: 'destructive' }] });
       if (!ok) return;
     }
     setTimer(null);
     render();
   },
+  // «Ho letto 5 minuti»: porta il giorno ad almeno l'obiettivo, mai oltre; ripetere il tocco non somma nulla
   'quick-read': (el) => {
-    closeSheet();
-    checkHabit('read', today, el);
+    const iso = el.dataset.iso || today;
+    if (getTimer()) return openSheet({ type: 'timer' });
+    const goal = E.goalMinOn(S.habitById(state, 'read'), iso) * 60;
+    if (secOf('read', iso) >= goal) return toast('Lettura di oggi già registrata', I.book);
+    if (ui.sheet) {
+      ui.sheet = null;
+      closeSheet();
+    }
+    record('read', iso, { sec: goal }, el, { undo: true, label: `Lettura: ${goal / 60} minuti registrati` });
   },
   // proposte (mai applicate senza consenso)
   proposal: async (el) => {
@@ -773,7 +923,7 @@ const actions = {
     const j = c.journey;
     const sum = E.journeySummary(state, j, today);
     const plan = sum.next.id === el.dataset.plan ? sum.next.plan : S.DEFAULT_PLAN;
-    const ok = await dialog({ title: 'Iniziare il nuovo percorso oggi?', text: 'Lo storico, gli XP e i traguardi restano. Il nuovo percorso parte dal giorno 1.', actions: [{ label: 'Annulla', value: false }, { label: 'Inizia', value: true, style: 'strong' }] });
+    const ok = await dialog({ title: 'Iniziare il nuovo percorso oggi?', text: 'Lo storico, gli XP e le medaglie restano. Il nuovo percorso parte dal giorno 1.', actions: [{ label: 'Annulla', value: false }, { label: 'Inizia', value: true, style: 'strong' }] });
     if (!ok) return;
     closeSheet();
     commit(S.startJourney(state, today, plan));
@@ -781,7 +931,7 @@ const actions = {
     toast('Nuovo percorso iniziato', I.flag);
   },
   'new-journey': async () => {
-    const ok = await dialog({ title: 'Nuovo percorso', text: 'Il percorso attuale si chiude e ne inizia uno nuovo da oggi, con gli obiettivi 4 → 5 → 5 → 6. Lo storico, gli XP e i traguardi restano.', actions: [{ label: 'Annulla', value: false }, { label: 'Inizia', value: true, style: 'strong' }] });
+    const ok = await dialog({ title: 'Nuovo percorso', text: 'Il percorso attuale si chiude e ne inizia uno nuovo da oggi, con gli obiettivi 4 → 5 → 5 → 6. Lo storico, gli XP e le medaglie restano.', actions: [{ label: 'Annulla', value: false }, { label: 'Inizia', value: true, style: 'strong' }] });
     if (!ok) return;
     commit(S.startJourney(state, today));
     switchTab('today');
@@ -814,7 +964,7 @@ const actions = {
     toast('Abitudine aggiunta', I.plus);
   },
   'archive-habit': async (el) => {
-    const ok = await dialog({ title: 'Archiviare l\'abitudine?', text: 'Non comparirà più da domani. Lo storico, gli XP e i traguardi restano.', actions: [{ label: 'Annulla', value: false }, { label: 'Archivia', value: true, style: 'destructive' }] });
+    const ok = await dialog({ title: 'Archiviare l\'abitudine?', text: 'Non comparirà più da domani. Lo storico, gli XP e le medaglie restano.', actions: [{ label: 'Annulla', value: false }, { label: 'Archivia', value: true, style: 'destructive' }] });
     if (!ok) return;
     closeSheet();
     commit(S.archiveHabit(state, el.dataset.id, D.addDays(today, 1)));
@@ -856,8 +1006,8 @@ const actions = {
   reset: async () => {
     const ok = await dialog({
       title: 'Cancellare tutti i dati?',
-      text: 'Progressi, XP e traguardi verranno eliminati da questo dispositivo. Esporta prima un backup se vuoi conservarli.',
-      actions: [{ label: 'Annulla', value: false }, { label: 'Cancella', value: true, style: 'destructive' }],
+      text: 'Progressi, XP e medaglie verranno eliminati da questo dispositivo. Esporta prima un backup se vuoi conservarli.',
+      actions: [{ label: 'Annulla', value: false, style: 'strong' }, { label: 'Cancella', value: true, style: 'destructive' }],
     });
     if (!ok) return;
     const again = await dialog({ title: 'Sei sicuro?', text: 'L\'operazione non si può annullare dall\'app.', actions: [{ label: 'No', value: false, style: 'strong' }, { label: 'Sì, cancella', value: true, style: 'destructive' }] });
@@ -873,6 +1023,7 @@ const actions = {
     ui.sheet = null;
     $('.sheet')?.remove();
     $('.sheet-backdrop')?.remove();
+    setBackgroundInert(false);
     ui.tab = 'today';
     render();
   },
@@ -894,6 +1045,7 @@ const actions = {
     navigator.storage?.persist?.().catch(() => {});
   },
 };
+const cap = V.cap;
 
 async function onChange(e) {
   const el = e.target;
@@ -907,11 +1059,18 @@ async function onChange(e) {
   if (!kind) return;
   if (kind === 'bed') {
     const v = el.value;
-    if (D.isValidTime(v)) record('sleep', el.dataset.iso, { bed: v }, el);
-    else if (!v) record('sleep', el.dataset.iso, { bed: null }, el);
+    const iso = el.dataset.iso;
+    if (D.isValidTime(v)) {
+      if (N.isFutureBedtime(iso, v)) {
+        toast('Questo orario non è ancora arrivato: registralo quando sei davvero a letto', I.info);
+        renderSheet();
+        return;
+      }
+      record('sleep', iso, { bed: v }, el);
+    } else if (!v) record('sleep', iso, { bed: null }, el);
   } else if (kind === 'min') {
     const n = Math.round(Number(el.value));
-    record(el.dataset.habit, el.dataset.iso, { min: Number.isFinite(n) && n > 0 ? Math.min(1440, n) : null }, el);
+    record(el.dataset.habit, el.dataset.iso, { sec: Number.isFinite(n) && n > 0 ? Math.min(1440, n) * 60 : null }, el);
   } else if (kind === 'book') {
     commit(S.updateHabit(state, 'read', (h) => { h.config.book = el.value.trim().slice(0, 120); return h; }));
     toast('Libro salvato', I.book);
@@ -938,7 +1097,7 @@ async function onChange(e) {
   }
 }
 
-// ---------- Orologio: cambio di giorno, conto alla rovescia, timer ----------
+// ---------- Orologio: cambio di giorno, routine, conferma del sonno, timer ----------
 function tick() {
   const now = new Date();
   const lt = D.logicalToday(now);
@@ -951,11 +1110,21 @@ function tick() {
     celebrate();
     return;
   }
-  const mins = now.getHours() < D.DAY_CUTOFF_HOUR ? null : D.minutesToMidnight(now);
-  document.querySelectorAll('[data-countdown]').forEach((n) => {
-    n.textContent = mins === null ? 'Mezzanotte è passata: chiudi tutto e vai a dormire' : `Mancano ${D.formatDuration(mins)} a mezzanotte`;
-  });
-  document.querySelectorAll('[data-routine]').forEach((n) => { n.textContent = V.routineText(now); });
+  if (state.journeys.length && c && c.journeyState !== 'upcoming') {
+    // la Home cambia aspetto solo ai passaggi della serata (18:00, 23:15, 23:30, 23:45, 00:00)
+    const step = V.routineState({ state, today, now });
+    const key = `${step.id}|${now.getHours() >= 18 || now.getHours() < D.DAY_CUTOFF_HOUR}|${N.nightOffsetNow(now) >= -45}|${now.getHours() >= 21}`;
+    if (ui.routineKey !== null && ui.routineKey !== key) {
+      ui.routineKey = key;
+      render();
+      return;
+    }
+    ui.routineKey = key;
+    document.querySelectorAll('[data-routine]').forEach((n) => { if (n.textContent !== step.title) n.textContent = step.title; });
+  }
+  const hm = D.nowTime(now);
+  document.querySelectorAll('[data-clock], [data-now-time]').forEach((n) => { if (n.textContent !== hm) n.textContent = hm; });
+  document.querySelectorAll('[data-bed-note]').forEach((n) => { const t = V.bedNote(now); if (n.textContent !== t) n.textContent = t; });
   document.querySelectorAll('[data-prep-line]').forEach((n) => {
     const txt = V.prepLine(Math.max(0, Math.ceil((Number(n.dataset.prepLine) - now) / 60000)));
     if (n.textContent !== txt) n.textContent = txt;
@@ -966,21 +1135,23 @@ function tick() {
   });
   const t = getTimer();
   if (t) {
-    const ms = timerElapsed(t);
-    const s = Math.floor(ms / 1000);
-    const txt = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-    document.querySelectorAll('[data-timer]').forEach((n) => { n.textContent = txt; });
+    const sec = N.timerSeconds(t);
+    const txt = N.clock(sec);
+    document.querySelectorAll('[data-timer]').forEach((n) => { if (n.textContent !== txt) n.textContent = txt; });
+    document.querySelectorAll('[data-live-min]').forEach((n) => { const v = `${Math.floor((Number(n.dataset.base) + sec) / 60)} min`; if (n.textContent !== v) n.textContent = v; });
     const ringEl = document.querySelector('[data-timer-ring]');
     if (ringEl) {
       const goal = Number(ringEl.dataset.goal);
       const already = Number(ringEl.dataset.already);
-      const p = Math.min(1, (already + ms) / goal);
+      const p = Math.min(1, (already + sec) / goal);
       const circ = Number(ringEl.getAttribute('stroke-dasharray'));
       ringEl.style.strokeDashoffset = String(circ * (1 - p));
       const reached = p >= 1;
       ringEl.closest('.t-ring')?.classList.toggle('reached', reached);
       const lbl = document.querySelector('[data-timer-label]');
-      if (lbl) lbl.textContent = !t.since ? 'in pausa' : reached ? 'obiettivo raggiunto' : 'in lettura';
+      const html = V.timerLabel(t, reached, goal / 60, already);
+      if (lbl && lbl.innerHTML !== html) lbl.innerHTML = html;
+      // obiettivo raggiunto: un segnale discreto, la lettura continua (nessun XP durante la sessione)
       if (reached && !ui.timerGoalNotified && t.since) {
         ui.timerGoalNotified = true;
         FX.haptic('success');
@@ -1026,6 +1197,7 @@ async function boot() {
     if (fn) fn(el, e);
   });
   document.addEventListener('change', onChange);
+  document.addEventListener('keydown', onKey);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
   window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change', () => FX.configure(state.settings));
   setInterval(tick, 1000);
@@ -1035,8 +1207,8 @@ async function boot() {
     // rientro dopo qualche giorno: messaggio positivo e possibilità di recuperare
     const last = state.meta.lastOpen;
     if (last && D.diffDays(last, today) >= 3 && E.journeyState(state.journeys[state.journeys.length - 1], today) !== 'upcoming') {
-      const ts = E.trackingStart(state);
-      const from = D.maxISO(D.maxISO(last, D.addDays(today, -7)), ts);
+      const ts2 = E.trackingStart(state);
+      const from = D.maxISO(D.maxISO(last, D.addDays(today, -7)), ts2);
       const days = from <= D.addDays(today, -1) ? D.rangeISO(from, D.addDays(today, -1)).filter((d) => {
         const info = E.dayInfo(state, d, today);
         return Object.values(info.status).some((x) => x === 'unlogged' || x === 'pending' || x === 'partial');
@@ -1044,16 +1216,16 @@ async function boot() {
       if (days.length) ui.away = { days };
     }
     state = S.setMeta(state, { lastOpen: today });
-    const firstRun = !state.meta.seen.welcome;
-    if (firstRun) {
-      markAllSeen();
-      state = S.setMeta(state, { seen: { ...state.meta.seen, welcome: VERSION } });
-    }
+    const prevWelcome = state.meta.seen.welcome;
+    const firstRun = !prevWelcome;
+    const upgraded = !firstRun && prevWelcome !== VERSION && !String(prevWelcome).startsWith('4.');
+    if (firstRun) markAllSeen();
+    if (prevWelcome !== VERSION) state = S.setMeta(state, { seen: { ...state.meta.seen, welcome: VERSION } });
     save();
     compute();
     ui.lastXp = c.xp.total;
     render();
-    if (firstRun) overlayQueue.push({ cls: 'ov-welcome-wrap', html: V.overlayWelcome(ctx()) });
+    if (firstRun || upgraded) overlayQueue.push({ cls: 'ov-welcome-wrap', html: V.overlayWelcome(ctx()) });
     celebrate();
     nextOverlay();
     navigator.storage?.persist?.().catch(() => {});
@@ -1061,7 +1233,7 @@ async function boot() {
     render();
   }
   registerSW();
-  window.__mezzanotte = { get state() { return state; }, get computed() { return c; }, store: S, engine: E, core: D, version: VERSION, source };
+  window.__mezzanotte = { get state() { return state; }, get computed() { return c; }, store: S, engine: E, core: D, evening: N, version: VERSION, source };
 }
 
 boot();

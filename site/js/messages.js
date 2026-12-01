@@ -101,7 +101,7 @@ export function buildMessages(state, c, now = new Date()) {
   if (missedYesterday && c.metrics.habitDone > 0) {
     const n = c.metrics.sleepDone;
     const r = c.metrics.readDone;
-    add(75, 'after-miss', `Un giorno saltato non cancella nulla: ${n} ${D.plural(n, 'notte', 'notti')} in orario e ${r} ${D.plural(r, 'lettura', 'letture')} finora. Si riparte da oggi.`, 'heart');
+    add(75, 'after-miss', `Un giorno saltato non cancella nulla. ${readToday === 'done' ? `Finora ${n} ${D.plural(n, 'notte', 'notti')} in orario e ${r} ${D.plural(r, 'lettura', 'letture')}.` : 'Riparti con 5 minuti di lettura oggi.'}`, 'heart');
   }
 
   // sabato

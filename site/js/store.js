@@ -2,6 +2,8 @@
 //
 // Schema 1 (app 1.x, chiave "mezzanotte:v1"):
 //   { app, version: 1, start, days: { iso: { bed, sleep, min } }, settings: { book }, archive: [{ start, days, endedAt }] }
+// Schema 4 (app 4.x, stessa chiave "mezzanotte:v2"): la lettura è salvata in secondi effettivi ({ sec }),
+//   i minuti dei dati precedenti vengono convertiti esattamente (min × 60); date reali di sblocco dei traguardi.
 // Schema 2 (app 3.x, chiave "mezzanotte:v2"):
 //   abitudini generiche, registrazioni per abitudine, percorsi, impostazioni, metadati.
 //
@@ -10,13 +12,14 @@
 import * as D from './core.js';
 
 export const APP_ID = 'mezzanotte';
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 // Inizio ufficiale della sfida: i giorni precedenti erano di prova (schema 3).
 export const OFFICIAL_START = '2026-11-30';
 export const KEY_V1 = 'mezzanotte:v1';
 export const KEY_V2 = 'mezzanotte:v2';
 export const KEY_PRE_MIGRATION = 'mezzanotte:backup-pre-3.0';
 export const KEY_PRE_31 = 'mezzanotte:backup-pre-3.1';
+export const KEY_PRE_40 = 'mezzanotte:backup-pre-4.0';
 export const JOURNEY_DAYS = 30;
 export const DEFAULT_PLAN = Object.freeze({ sleep: [4, 5, 5, 6], read: [4, 5, 6, 6] });
 export const EPOCH = '1970-01-01';
@@ -54,6 +57,7 @@ export function createState() {
     settings: { sound: false, haptics: true, motion: 'system', reminders: { routine: '23:15', reading: '21:30' } },
     meta: {
       seen: { achievements: [], level: 1, phases: [], summaries: [], goals: [], recaps: [], welcome: null },
+      unlocked: {},
       lastOpen: null,
       lastExport: null,
       proposals: {},
@@ -81,12 +85,18 @@ function normSleep(e, deadline = '00:00') {
   return Object.keys(out).length ? out : null;
 }
 
+// Durata in secondi effettivi. I dati precedenti in minuti ({ min }) si convertono senza perdite.
 function normDuration(e) {
   if (!isObj(e)) return null;
+  const sec = Number(e.sec);
+  if (Number.isFinite(sec) && sec > 0) return { sec: clampInt(sec, 1, 86400) };
   const min = Number(e.min);
   if (!Number.isFinite(min) || min <= 0) return null;
-  return { min: Math.min(clampInt(min, 1, 1440), 1440) };
+  return { sec: clampInt(min, 1, 1440) * 60 };
 }
+
+export const entrySeconds = (e) => (e && Number.isFinite(e.sec) ? e.sec : 0);
+export const entryMinutes = (e) => Math.floor(entrySeconds(e) / 60);
 
 function normCheck(e) {
   if (!isObj(e) || typeof e.done !== 'boolean') return null;
@@ -250,6 +260,8 @@ export function validateV2(raw) {
   s.meta.seen.level = Number.isInteger(seen.level) && seen.level > 0 ? seen.level : 1;
   s.meta.seen.welcome = typeof seen.welcome === 'string' ? seen.welcome.slice(0, 20) : null;
   s.meta.lastOpen = D.isValidISO(m.lastOpen) ? m.lastOpen : null;
+  s.meta.unlocked = {};
+  if (isObj(m.unlocked)) for (const [k, v] of Object.entries(m.unlocked)) if (/^[a-z0-9-]{1,40}$/.test(k) && D.isValidISO(v)) s.meta.unlocked[k] = v;
   s.meta.lastExport = typeof m.lastExport === 'string' ? m.lastExport.slice(0, 40) : null;
   s.meta.v1MirrorAt = typeof m.v1MirrorAt === 'string' ? m.v1MirrorAt.slice(0, 40) : null;
   if (isObj(m.proposals)) {
@@ -311,7 +323,7 @@ function applyV1Days(entries, days) {
       const prev = entries.sleep[iso];
       entries.sleep[iso] = prev?.hours ? { ...se, hours: prev.hours } : se;
     }
-    if (e.min) entries.read[iso] = { min: e.min };
+    if (e.min) entries.read[iso] = { sec: e.min * 60 };
   }
 }
 
@@ -352,6 +364,7 @@ export function migrate(raw, at = nowStamp()) {
   }
   let s = raw.version === 1 ? migrateV1(raw, at) : validateV2(raw);
   if (raw.version < 3) s = migrateOfficialStart(s, at);
+  if (raw.version < 4) s = { ...s, migrations: [...s.migrations, { from: 3, to: 4, at }] };
   s.version = SCHEMA_VERSION;
   return s;
 }
@@ -407,7 +420,7 @@ export function migrateOfficialStart(state, at = nowStamp(), start = OFFICIAL_ST
     },
     migrations: [...state.migrations, { from: 2, to: 3, at }],
   });
-  out.version = SCHEMA_VERSION;
+  out.version = 3;
   return out;
 }
 
@@ -428,7 +441,10 @@ export function toV1(state) {
     if (e.bed) d.bed = e.bed;
     if (Object.keys(d).length) days[iso] = d;
   }
-  for (const [iso, e] of Object.entries(state.entries.read || {})) days[iso] = { ...(days[iso] || {}), min: e.min };
+  for (const [iso, e] of Object.entries(state.entries.read || {})) {
+    const min = entryMinutes(e);
+    if (min > 0) days[iso] = { ...(days[iso] || {}), min }; // la 1.x conta i minuti interi: 4 min 30 s restano 4
+  }
   const cur = state.journeys[state.journeys.length - 1] || null;
   return {
     app: APP_ID,
@@ -472,6 +488,11 @@ export function setEntry(state, habitId, iso, patch) {
   const habit = habitById(state, habitId);
   if (!habit || !D.isValidISO(iso)) return state;
   const cur = { ...(state.entries[habitId]?.[iso] || {}) };
+  if (habit.type === 'duration' && 'min' in patch) {
+    // compatibilità: i minuti interi si salvano come secondi
+    const { min, ...rest } = patch;
+    patch = { ...rest, sec: min === null || min === undefined ? null : Math.round(Number(min) * 60) };
+  }
   for (const [k, v] of Object.entries(patch)) {
     if (v === null || v === undefined) delete cur[k];
     else cur[k] = v;
