@@ -1,4 +1,4 @@
-# MEZZANOTTE 4.0 — The Discipline Experience
+# MEZZANOTTE 4.1 — The Discipline Experience
 
 PWA gratuita per iPhone per costruire disciplina con due abitudini:
 **a letto entro mezzanotte** e **almeno 5 minuti di lettura** al giorno, in un percorso di 30 giorni.
@@ -65,6 +65,21 @@ tests/fixtures/v1-site  copia dell'app 1.0 per testare l'aggiornamento reale
 tools/                icone, splash screen, screenshot
 ```
 
+## Novità 4.1 — flessibilità e disciplina
+
+- **Sabato facoltativo, ma premiato**: resta libero e fuori dalle notti richieste. Se vai comunque a letto entro
+  le 00:00: +20 XP, statistiche e traguardi aggiornati, serie più lunga, giornata completa con la lettura e il
+  messaggio «Hai rispettato il tuo obiettivo anche nel giorno libero». Tardi o nulla registrato: nessun fallimento.
+  Il sabato riuscito non conta per l'obiettivo settimanale: compare come «+1» bonus.
+- **Eccezione programmata** (Sonno → Dettagli): una a settimana, in anticipo (mai per notti passate o già
+  registrate, mai di sabato), motivazione facoltativa, annullabile. Nessun XP per il sonno quella notte, nessuna
+  perdita di XP, serie intatta, lettura invariata. La notte esce da quelle richieste: il target resta quello
+  originale finché è raggiungibile, altrimenti si adatta alle notti disponibili con il motivo scritto.
+  Andando comunque a letto entro le 00:00 l'eccezione si annulla da sola e la notte vale come sempre.
+- Colori: viola per il sonno completato, oro champagne (rombo) per le eccezioni, grigio neutro per i giorni liberi.
+- Dati: nessuna migrazione distruttiva (campi `exc` e `note` facoltativi nelle notti); copia dei dati 4.0 in
+  `mezzanotte:backup-pre-4.1`. Punto di ripristino: branch `ripristino-v4.0.0`.
+
 ## Novità 4.0
 
 - Registrazione del sonno solo con conferma esplicita (rimosso l'orario automatico dopo le 21:00).
@@ -110,7 +125,7 @@ installa e si attiva da solo, e l'app aperta si ricarica sulla nuova versione se
 ## Pubblicazione e ripristino
 
 Il workflow `.github/workflows/pages.yml` esegue tutti i test (unitari ed end-to-end) e pubblica `site/`
-su GitHub Pages a ogni push su `main`. Punti di ripristino: i branch `ripristino-v1.0.0`, `ripristino-v3.0.0` e `ripristino-v3.1.0` contengono le versioni pubblicate
+su GitHub Pages a ogni push su `main`. Punti di ripristino: i branch `ripristino-v1.0.0`, `ripristino-v3.0.0`, `ripristino-v3.1.0` e `ripristino-v4.0.0` contengono le versioni pubblicate
 prima dei rispettivi aggiornamenti.
 
 ## Limitazioni

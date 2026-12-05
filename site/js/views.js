@@ -45,12 +45,12 @@ function header(title, right = '', sub = '') {
 
 // Stato con testo oltre al colore (mai un cerchio vuoto che sembri un pulsante)
 const CHIP = {
-  done: ['done', 'Fatto'], pending: ['pending', 'In attesa'], missed: ['late', 'Dopo le 00:00'], free: ['free', 'Libera'],
+  done: ['done', 'Fatto'], pending: ['pending', 'In attesa'], missed: ['late', 'Dopo le 00:00'], free: ['free', 'Libera'], excused: ['exc', 'Eccezione'],
   partial: ['partial', 'Parziale'], unlogged: ['unlogged', 'Non registrato'], future: ['future', 'Futuro'], inactive: ['future', '—'],
 };
 function chip(st, text) {
   const [cls, def] = CHIP[st] || CHIP.pending;
-  const ic = st === 'done' ? I.check : st === 'free' ? I.minus : '';
+  const ic = st === 'done' ? I.check : st === 'free' ? I.minus : st === 'excused' ? I.exc : '';
   return `<span class="chip chip-${cls}">${ic}${esc(text || def)}</span>`;
 }
 
@@ -62,8 +62,9 @@ export function routineState(ctx) {
   const st = E.status(state, sleep, today, today);
   return N.routineStep(now, {
     free: st === 'free',
+    excused: st === 'excused',
     readDone: E.status(state, read, today, today) === 'done',
-    bedDone: st === 'done' || st === 'missed',
+    bedDone: st === 'done' || st === 'missed' || ((st === 'free' || st === 'excused') && !!state.entries.sleep[today]?.bed),
     enabled: sleep.config.routine,
   });
 }
@@ -91,14 +92,22 @@ function sleepMission(ctx, h) {
   const evening = hour >= 18 || hour < D.DAY_CUTOFF_HOUR;
   const strong = N.nightOffsetNow(now) >= -45; // dalle 23:15 «A letto ora» è l'azione principale
   const step = routineState(ctx);
+  const sat = E.isFreeDay(h, iso);
   let sub = `A letto entro le ${h.config.deadline}`;
   let meta = '';
+  let chipTxt = null;
+  let chipSt = st;
   if (st === 'free') {
-    sub = 'Serata libera';
-    meta = `${I.moon}<span>Nessun orario stasera</span>`;
+    // sabato: libero, ma andare a letto in orario vale comunque
+    sub = e.bed ? `A letto alle ${e.bed} · sera libera` : 'Serata libera';
+    meta = e.bed ? `${I.moon}<span>Nessuna conseguenza: il sabato è libero</span>` : `${I.star}<span>Facoltativo: entro le 00:00 vale +20 XP</span>`;
+  } else if (st === 'excused') {
+    sub = e.note ? `Serata speciale · ${esc(e.note)}` : 'Serata speciale programmata';
+    meta = e.bed ? `${I.clock}<span>A letto alle ${e.bed} · nessuna conseguenza</span>` : `${I.heart}<span>Serie intatta, nessun XP stasera</span>`;
   } else if (st === 'done') {
     sub = e.bed ? `A letto alle ${e.bed} · in orario` : 'Entro mezzanotte';
-    meta = e.hours ? `${I.clock}<span>${D.formatHours(e.hours)} di sonno</span>` : '';
+    meta = sat ? `${I.star}<span>Anche nel giorno libero</span>` : e.hours ? `${I.clock}<span>${D.formatHours(e.hours)} di sonno</span>` : '';
+    chipTxt = sat ? 'Bonus' : 'In orario';
   } else if (st === 'missed') {
     sub = e.bed ? `A letto alle ${e.bed}` : 'Dopo mezzanotte';
     meta = `${I.heart}<span>Una notte non cancella nulla. Domani riparti.</span>`;
@@ -109,12 +118,15 @@ function sleepMission(ctx, h) {
   } else if (!step.card) {
     meta = `${I.calendar}<span>${h.config.routine ? 'Routine alle 23:15' : 'Routine serale disattivata'}</span>`;
   }
-  const chipTxt = st === 'done' ? 'In orario' : null;
   let actions;
   if (st === 'pending' && evening) {
     actions = `<button class="act ${strong ? 'act-sleep' : 'act-tonal-sleep'}" data-action="bed-ask" data-iso="${iso}">${I.bed}A letto ora</button>
       <button class="act act-quiet" data-action="open-sleep">Dettagli</button>`;
-  } else if (st === 'done' || st === 'missed') {
+  } else if ((st === 'free' || st === 'excused') && evening && !e.bed) {
+    // opportunità facoltativa: mai in evidenza come un obbligo
+    actions = `<button class="act act-tonal-sleep" data-action="bed-ask" data-iso="${iso}">${I.bed}${st === 'excused' ? 'Vado a letto in orario' : 'A letto ora'}</button>
+      <button class="act act-quiet" data-action="open-sleep">Dettagli</button>`;
+  } else if (st === 'done' || st === 'missed' || ((st === 'free' || st === 'excused') && e.bed)) {
     actions = `<button class="act act-quiet" data-action="open-day" data-iso="${iso}" data-focus="sleep">${I.edit}Modifica</button><button class="act act-quiet" data-action="open-sleep">Dettagli</button>`;
   } else {
     actions = null; // di giorno la notte è in attesa: nessuna azione principale, solo i dettagli
@@ -128,11 +140,12 @@ function sleepMission(ctx, h) {
         <button class="mini" data-action="sleep-set" data-iso="${y}" data-val="0">Dopo</button>
         <button class="mini icon" data-action="open-day" data-iso="${y}" data-focus="sleep" aria-label="Inserisci l'orario di ieri sera">${I.clock}</button></div>`
     : '';
-  return `<article class="mission c-sleep st-${st}" data-card="sleep" data-status="${st}" aria-label="Sonno: ${esc(CHIP[st]?.[1] || '')}">
+  const label = st === 'done' && sat ? 'in orario anche nel giorno libero' : CHIP[chipSt]?.[1] || '';
+  return `<article class="mission c-sleep st-${st}${sat && st === 'done' ? ' bonus' : ''}" data-card="sleep" data-status="${st}" aria-label="Sonno: ${esc(label)}">
     <div class="m-top">
       <span class="m-icon">${I.moon}</span>
       <div class="m-text"><h2>Sonno</h2><p class="m-sub">${sub}</p>${meta && actions ? `<p class="m-meta">${meta}</p>` : ''}</div>
-      ${chip(st, chipTxt)}
+      ${chip(chipSt, chipTxt)}
     </div>
     ${actions ? `<div class="m-actions">${actions}</div>` : `<div class="m-foot"><p class="m-meta">${meta}</p><button class="act act-quiet slim" data-action="open-sleep">Dettagli${I.chevR}</button></div>`}
     ${yRow}
@@ -195,9 +208,18 @@ export function dayMark(ctx, d) {
   const sleep = S.habitById(state, 'sleep');
   const sat = sleep && E.isFreeDay(sleep, d);
   const label = cap(D.formatDateLong(d));
-  if (d > today) return { cls: sat ? 'free future' : 'future', glyph: sat ? '–' : '', text: `${label}: ${sat ? 'sera libera, ' : ''}giorno futuro` };
-  if (info.total === 0 && !Object.values(info.status).some((s) => s !== 'inactive')) return { cls: 'off', glyph: '', text: `${label}: fuori dal percorso` };
-  if (info.complete) return { cls: 'complete', glyph: I.check, text: `${label}: giornata completa` };
+  const exc = E.isExcused(state, d);
+  const satDone = sat && info.status.sleep === 'done';
+  if (d > today) {
+    if (exc) return { cls: 'exc future', glyph: I.exc, text: `${label}: eccezione programmata` };
+    return { cls: sat ? 'free future' : 'future', glyph: sat ? '–' : '', text: `${label}: ${sat ? 'sera libera, ' : ''}giorno futuro` };
+  }
+  if (info.total === 0 && !Object.values(info.status).some((s) => s !== 'inactive')) {
+    if (exc || sat) return { cls: exc ? 'exc' : 'free', glyph: exc ? I.exc : '–', text: `${label}: ${exc ? 'eccezione programmata' : 'sera libera'}` };
+    return { cls: 'off', glyph: '', text: `${label}: fuori dal percorso` };
+  }
+  if (info.complete) return { cls: `complete${satDone ? ' bonus' : ''}`, glyph: I.check, text: `${label}: giornata completa${satDone ? ', sonno in orario anche nel giorno libero' : exc ? ', con eccezione programmata' : ''}` };
+  if (exc && !info.done) return { cls: `exc${d === today ? ' today' : ''}`, glyph: I.exc, text: `${label}: eccezione programmata` };
   if (d === today) return { cls: `today ${info.done ? 'part' : ''} ${sat ? 'free' : ''}`, glyph: sat && !info.done ? '–' : info.done ? '<i class="half"></i>' : '', text: `${label}: oggi, ${info.done} di ${info.total}${sat ? ', sera libera' : ''}` };
   if (info.done > 0) return { cls: 'part', glyph: '<i class="half"></i>', text: `${label}: ${info.done} di ${info.total}` };
   const unlogged = Object.values(info.status).some((s) => s === 'unlogged' || s === 'pending');
@@ -211,7 +233,8 @@ function weekMini(ctx) {
   const days = D.rangeISO(b.from, b.nominalTo);
   const goals = Object.entries(b.habits).filter(([hid]) => hid === 'sleep' || hid === 'read').map(([hid, hp]) => {
     const h = S.habitById(state, hid);
-    return `<span class="wm-goal c-${h.color} ${hp.ok ? 'ok' : ''}">${icon(h.icon)}${hid === 'sleep' ? 'Sonno' : 'Lettura'} <b>${hp.done}<small>/${hp.target}</small></b>${hp.ok ? I.check : ''}</span>`;
+    const extra = hid === 'sleep' && hp.bonus ? `<em class="wm-bonus" title="Notti in orario di sabato">+${hp.bonus}</em>` : '';
+    return `<span class="wm-goal c-${h.color} ${hp.ok ? 'ok' : ''}">${icon(h.icon)}${hid === 'sleep' ? 'Sonno' : 'Lettura'} <b>${hp.done}<small>/${hp.target}</small></b>${extra}${hp.ok ? I.check : ''}</span>`;
   }).join('');
   const marks = days.map((d) => {
     const m = d <= b.to ? dayMark(ctx, d) : { cls: 'off', glyph: '', text: '' };
@@ -223,6 +246,16 @@ function weekMini(ctx) {
     <div class="wm-goals">${goals}</div>
     <div class="wm-days" style="--n:${days.length}">${marks}</div>
   </button>`;
+}
+
+// Testo che spiega sabato bonus, eccezione e obiettivo adattato (mai un cambio silenzioso).
+export function sleepWeekNote(hp) {
+  if (!hp) return '';
+  const parts = [];
+  if (hp.reducedFrom) parts.push(`Obiettivo adattato da ${hp.reducedFrom} a ${hp.target} ${D.plural(hp.target, 'notte', 'notti')}: con l'eccezione programmata restano ${hp.eligible} ${D.plural(hp.eligible, 'notte disponibile', 'notti disponibili')}.`);
+  else if (hp.excused) parts.push(`Un'eccezione programmata, esclusa dalle notti richieste: l'obiettivo resta ${hp.target} su ${hp.eligible}.`);
+  if (hp.bonus) parts.push(`${hp.bonus === 1 ? 'Una notte' : `${hp.bonus} notti`} in orario anche di sabato: un extra, non richiesto.`);
+  return parts.join(' ');
 }
 
 export function nextAchievement(c) {
@@ -373,6 +406,7 @@ function phaseItem(ctx, b) {
     return `<li class="phase current">${node}<div class="ph-body ph-open">
       <div class="ph-top"><b>${name}</b><span>${D.formatRange(b.from, b.to)}</span></div>
       <p class="ph-goal">${p.goal}</p>${bars}
+      ${sleepWeekNote(b.habits.sleep) ? `<p class="ph-note">${sleepWeekNote(b.habits.sleep)}</p>` : ''}
       <p class="ph-left">${b.achieved ? 'Obiettivi della fase raggiunti: ogni giorno in più è margine.' : b.daysLeft === 1 ? 'Ultimo giorno della fase' : `${b.daysLeft} giorni alla fine della fase`}</p></div></li>`;
   }
   const detail = b.timing === 'future'
@@ -558,8 +592,11 @@ function overview(ctx) {
   const weeks = c.blocks.filter((b) => b.timing === 'past' || b.timing === 'current').reverse();
   const unlogged = c.days.filter((d) => Object.values(d.status).includes('unlogged')).length;
   const tot = E.journeyTotals(state, c);
+  const sleepH = S.habitById(state, 'sleep');
+  const satBonus = c.days.filter((d) => d.status.sleep === 'done' && E.isFreeDay(sleepH, d.iso)).length;
+  const excN = c.days.filter((d) => d.status.sleep === 'excused').length;
   return `<div class="metrics">
-      <div class="metric"><span class="mt-k">${I.moon}Notti rispettate</span><b class="c-sleep-t">${c.metrics.sleepDone}<small> su ${sp.resolved}</small></b><span class="ms">notti valide finora</span></div>
+      <div class="metric"><span class="mt-k">${I.moon}Notti rispettate</span><b class="c-sleep-t">${c.metrics.sleepDone}<small> su ${sp.resolved}</small></b><span class="ms">notti valide finora${satBonus ? ` · ${satBonus} di sabato` : ''}</span></div>
       <div class="metric"><span class="mt-k">${I.book}Giorni di lettura</span><b class="c-read-t">${c.metrics.readDone}<small> su ${rp.resolved}</small></b><span class="ms">giorni conclusi</span></div>
       <div class="metric"><span class="mt-k">${I.hourglass}Minuti di lettura</span><b>${nf(c.read.totalMinutes)}<small> min</small></b><span class="ms">${tot ? `obiettivo del percorso ${tot.minutesTarget} min` : 'in tutto'}</span></div>
       <div class="metric"><span class="mt-k">${I.target}Costanza</span><b class="gold-txt">${pct(cons.overall)}</b><span class="ms">rispetto agli obiettivi</span></div>
@@ -571,6 +608,7 @@ function overview(ctx) {
         const h = S.habitById(state, hid);
         return `<div class="ph-bar"><span>${icon(h.icon)}${hid === 'sleep' ? 'Verso l\'obiettivo del sonno' : hid === 'read' ? 'Verso l\'obiettivo di lettura' : esc(h.name)}</span><span class="num ${hp.ok ? 'ok' : ''}">${hp.done}<small>/${hp.target}</small></span>${bar(`wn-${hid}`, hp.done / hp.target, `fill-${h.color}`)}</div>`;
       }).join('')}
+      ${sleepWeekNote(cur.habits.sleep) ? `<p class="ph-note">${sleepWeekNote(cur.habits.sleep)}</p>` : ''}
       <div class="wn-cons"><span>Costanza nei giorni trascorsi</span><b>${pct(cur.consistency)}</b></div>
       ${weekCompare(ctx, cur)}
     </section>` : ''}
@@ -603,10 +641,15 @@ function overview(ctx) {
       ${streakTile('Lettura', c.streaks.read, 'c-read-t', 'giorno', 'giorni')}
       ${streakTile('Complete', c.fullStreak, 'gold-txt', 'giorno', 'giorni')}
     </div>
-    <p class="foot">Il sabato libero non interrompe la serie del sonno. Le serie sono solo una delle misure: conta la costanza.</p>`;
+    <p class="foot">Il sabato libero e le eccezioni programmate non interrompono la serie del sonno; un sabato in orario la allunga.${excN ? ` Eccezioni usate finora: ${excN}.` : ''} Le serie sono solo una delle misure: conta la costanza.</p>`;
 }
 
-const MARK_TXT = { done: 'fatto', missed: 'dopo le 00:00', partial: 'parziale', unlogged: 'non registrato', free: 'sera libera', pending: 'da registrare', future: 'futuro', inactive: '' };
+const MARK_TXT = { done: 'fatto', missed: 'dopo le 00:00', partial: 'parziale', unlogged: 'non registrato', free: 'sera libera', excused: 'eccezione programmata', pending: 'da registrare', future: 'futuro', inactive: '' };
+// stato del marcatore nel calendario: anche le eccezioni future sono visibili
+const markStatus = (state, h, d, today) => {
+  const st = E.status(state, h, d, today);
+  return st === 'future' && h.id === 'sleep' && E.isExcused(state, d) ? 'excused' : st;
+};
 function calendar(ctx) {
   const { state, today, ui } = ctx;
   const { y, m } = ui.calMonth;
@@ -630,12 +673,13 @@ function calendar(ctx) {
       sec += S.entrySeconds(state.entries.read[d]);
     }
     const marks = habits.map((h) => {
-      const s = E.status(state, h, d, today);
+      const s = markStatus(state, h, d, today);
       return `<i class="mk mk-${h.color} s-${s}"></i>`;
     }).join('');
     const desc = habits.map((h) => {
-      const s = E.status(state, h, d, today);
-      return MARK_TXT[s] ? `${h.id === 'sleep' ? 'sonno' : h.id === 'read' ? 'lettura' : h.name}: ${MARK_TXT[s]}` : '';
+      const s = markStatus(state, h, d, today);
+      const txt = s === 'done' && E.isFreeDay(h, d) ? 'in orario anche di sabato (bonus)' : MARK_TXT[s];
+      return txt ? `${h.id === 'sleep' ? 'sonno' : h.id === 'read' ? 'lettura' : h.name}: ${txt}` : '';
     }).filter(Boolean).join(', ');
     const label = `${cap(D.formatDateLong(d))}${info.complete ? ', giornata completa' : ''}${desc ? `, ${desc}` : ''}`;
     const can = !inactive || (d <= today && Object.keys(info.status).some((k) => state.entries[k]?.[d]));
@@ -652,6 +696,7 @@ function calendar(ctx) {
       <span><i class="mk s-missed"></i>Saltato o in ritardo</span>
       <span><i class="mk s-unlogged"></i>Non registrato</span>
       <span><i class="mk s-free"></i>Sabato libero</span>
+      <span><i class="mk s-excused"></i>Eccezione programmata</span>
       <span><i class="mk s-pending"></i>Oggi, da registrare</span>
       <span><i class="lg-cell"></i>Giornata completa</span>
     </div>
@@ -676,13 +721,14 @@ function historyList(ctx) {
     const info = E.dayInfo(state, d, today);
     const ss = E.status(state, sleepH, d, today);
     const e = state.entries.sleep[d] || {};
-    const sTxt = ss === 'free' ? 'Libera' : ss === 'done' ? (e.bed || 'In orario') : ss === 'missed' ? (e.bed ? `${e.bed} · tardi` : 'Tardi') : ss === 'pending' ? 'Da registrare' : ss === 'unlogged' ? 'Non registrato' : '—';
+    const sat = E.isFreeDay(sleepH, d);
+    const sTxt = ss === 'free' ? (e.bed ? `${e.bed} · libera` : 'Libera') : ss === 'excused' ? `Eccezione${e.note ? ` · ${e.note}` : ''}` : ss === 'done' ? `${e.bed || 'In orario'}${sat ? ' · bonus' : ''}` : ss === 'missed' ? (e.bed ? `${e.bed} · tardi` : 'Tardi') : ss === 'pending' ? 'Da registrare' : ss === 'unlogged' ? 'Non registrato' : '—';
     const rs = E.status(state, readH, d, today);
     const sec = S.entrySeconds(state.entries.read[d]);
     const rTxt = sec ? N.secLabel(sec) : rs === 'pending' ? 'Da fare' : 'Non registrato';
     return `<button class="hist" data-action="open-day" data-iso="${d}" aria-label="${esc(`${cap(D.formatDateLong(d))}. Sonno: ${sTxt}. Lettura: ${rTxt}${info.complete ? '. Giornata completa' : ''}`)}">
       <span class="d"><b>${cap(D.formatDateShort(d))}</b>${info.complete ? `<i class="gold-txt">${I.star}</i>` : ''}</span>
-      <span class="v s-${ss}">${I.moon}${sTxt}</span><span class="v r-${rs}">${I.book}${rTxt}</span></button>`;
+      <span class="v s-${ss}">${ss === 'excused' ? I.exc : I.moon}${esc(sTxt)}</span><span class="v r-${rs}">${I.book}${rTxt}</span></button>`;
   }).join('');
   return `<section class="surface hist-list">${rows}</section>
     ${all.length > list.length ? '<button class="btn btn-ghost" data-action="history-more">Mostra altri giorni</button>' : ''}`;
@@ -788,15 +834,16 @@ export function sheetBed(ctx) {
       <p>Registra l'orario solo quando sei davvero a letto.</p>
       <button class="btn btn-primary" data-action="bed-confirm"><span>Sì, registra le <span data-now-time>${b.time}</span></span></button>
       <button class="btn btn-ghost" data-action="close-sheet">Non ancora</button>
-      <p class="cf-note" data-bed-note>${bedNote(now)}</p>
+      <p class="cf-note" data-bed-note>${bedNote(now, ctx.state)}</p>
       <button class="link center-link" data-action="open-day" data-iso="${b.iso}" data-focus="sleep">Ero già a letto prima? Inserisci l'orario</button>
     </div>`;
 }
 
-export function bedNote(now) {
+export function bedNote(now, state = null) {
   const b = N.bedNow(now);
   const night = `notte di ${D.WEEKDAYS_LONG[D.weekday(b.iso)]}`;
-  if (D.isSaturday(b.iso)) return `Sabato sera libero: l'orario viene solo annotato (${night}).`;
+  if (D.isSaturday(b.iso)) return b.ok ? `Sabato libero: in orario vale comunque +20 XP e allunga la serie (${night}).` : `Sabato libero: dopo le 00:00 nessuna conseguenza (${night}).`;
+  if (state && E.isExcused(state, b.iso)) return b.ok ? `In orario: l'eccezione programmata si annulla e la notte vale come sempre (${night}).` : `Resta un'eccezione programmata: nessuna conseguenza (${night}).`;
   return b.ok ? `Risulterà in orario (${night}).` : `Dopo le 00:00: risulterà in ritardo (${night}). Nessuna penalità, domani riparti.`;
 }
 
@@ -807,28 +854,86 @@ export function sheetSleep(ctx) {
   const st = E.status(state, h, today, today);
   const e = state.entries.sleep[today] || {};
   const nights = D.rangeISO(D.maxISO(D.addDays(today, -7), E.trackingStart(state) || today), D.addDays(today, -1)).reverse();
-  const stTxt = st === 'done' ? `A letto ${e.bed ? `alle ${e.bed}` : 'entro mezzanotte'} · in orario` : st === 'missed' ? `${e.bed ? `A letto alle ${e.bed}` : 'Dopo mezzanotte'} · in ritardo` : st === 'free' ? 'Sabato sera libero' : 'In attesa: si registra quando vai a letto';
+  const sat = E.isFreeDay(h, today);
+  const stTxt = st === 'done' ? `A letto ${e.bed ? `alle ${e.bed}` : 'entro mezzanotte'} · in orario${sat ? ' anche nel giorno libero' : ''}` : st === 'missed' ? `${e.bed ? `A letto alle ${e.bed}` : 'Dopo mezzanotte'} · in ritardo` : st === 'free' ? (e.bed ? `A letto alle ${e.bed} · sera libera` : 'Sera libera · facoltativo, entro le 00:00 vale +20 XP') : st === 'excused' ? `Eccezione programmata${e.note ? ` · ${esc(e.note)}` : ''}` : 'In attesa: si registra quando vai a letto';
+  const canBed = st === 'pending' || ((st === 'free' || st === 'excused') && !e.bed);
+  const recordedTonight = typeof e.ok === 'boolean';
   const step = routineState(ctx);
   const cur = N.ROUTINE_STEPS.findIndex((s) => s.id === step.id);
-  return `${sheetHead('Sonno', `A letto entro le ${h.config.deadline} · sabato libero`)}
+  return `${sheetHead('Sonno', `A letto entro le ${h.config.deadline} · sabato facoltativo`)}
     <section class="sl-now">
-      <div class="sl-row"><span class="m-icon c-sleep">${I.moon}</span><div><b>Stanotte · ${D.WEEKDAYS_LONG[D.weekday(today)]}</b><span>${stTxt}</span></div>${chip(st, st === 'done' ? 'In orario' : null)}</div>
+      <div class="sl-row"><span class="m-icon c-sleep">${I.moon}</span><div><b>Stanotte · ${D.WEEKDAYS_LONG[D.weekday(today)]}</b><span>${stTxt}</span></div>${chip(st, st === 'done' ? (sat ? 'Bonus' : 'In orario') : null)}</div>
       <div class="sl-acts">
-        ${st === 'pending' ? `<button class="act act-sleep" data-action="bed-ask" data-iso="${today}">${I.bed}A letto ora</button>` : ''}
-        <button class="act act-quiet" data-action="open-day" data-iso="${today}" data-focus="sleep">${st === 'done' || st === 'missed' ? `${I.edit}Modifica` : `${I.clock}Inserisci l'orario`}</button>
-        ${st === 'done' || st === 'missed' ? `<button class="act act-quiet" data-action="sleep-clear" data-iso="${today}">Annulla la registrazione</button>` : ''}
+        ${canBed ? `<button class="act ${st === 'pending' ? 'act-sleep' : 'act-tonal-sleep'}" data-action="bed-ask" data-iso="${today}">${I.bed}${st === 'excused' ? 'Vado a letto in orario' : 'A letto ora'}</button>` : ''}
+        <button class="act act-quiet" data-action="open-day" data-iso="${today}" data-focus="sleep">${recordedTonight ? `${I.edit}Modifica` : `${I.clock}Inserisci l'orario`}</button>
+        ${recordedTonight ? `<button class="act act-quiet" data-action="sleep-clear" data-iso="${today}">Annulla la registrazione</button>` : ''}
       </div>
     </section>
+    ${exceptionSection(ctx)}
     ${nights.length ? `<div class="section-head"><h2>Registra una notte passata</h2></div>
     <div class="list">${nights.map((d) => {
       const s = E.status(state, h, d, today);
       const x = state.entries.sleep[d] || {};
-      const t = s === 'done' ? `${x.bed || 'Entro le 00:00'}${x.hours ? ` · ${D.formatHours(x.hours)}` : ''}` : s === 'missed' ? `${x.bed || 'Dopo le 00:00'}${x.hours ? ` · ${D.formatHours(x.hours)}` : ''}` : null;
-      return `<button class="list-item" data-action="open-day" data-iso="${d}" data-focus="sleep"><span class="lbl">${cap(D.formatDateShort(d))}${t ? `<small>${t}</small>` : ''}</span>${chip(s, s === 'done' ? 'In orario' : s === 'pending' ? 'Da registrare' : null)}${I.chevR}</button>`;
+      const t = s === 'done' ? `${x.bed || 'Entro le 00:00'}${x.hours ? ` · ${D.formatHours(x.hours)}` : ''}` : s === 'missed' ? `${x.bed || 'Dopo le 00:00'}${x.hours ? ` · ${D.formatHours(x.hours)}` : ''}` : s === 'excused' ? esc(x.note || 'Senza motivazione') : s === 'free' && x.bed ? x.bed : null;
+      const bonus = s === 'done' && E.isFreeDay(h, d);
+      return `<button class="list-item" data-action="open-day" data-iso="${d}" data-focus="sleep"><span class="lbl">${cap(D.formatDateShort(d))}${t ? `<small>${t}</small>` : ''}</span>${chip(s, s === 'done' ? (bonus ? 'Bonus' : 'In orario') : s === 'pending' ? 'Da registrare' : null)}${I.chevR}</button>`;
     }).join('')}</div>` : ''}
     ${h.config.routine ? `<div class="section-head"><h2>Routine serale</h2></div>
     <ol class="rc-steps static">${N.ROUTINE_STEPS.map((s, i) => `<li class="${step.card && i < cur ? 'past' : step.card && i === cur ? 'now' : ''}"><b>${s.t}</b><span>${esc(s.label)}</span></li>`).join('')}</ol>` : ''}
     <p class="foot left">Conta l'ora in cui vai a letto, non quella in cui ti addormenti. Le ore di sonno sono facoltative: andare a letto entro mezzanotte non garantisce di aver dormito sette ore. ${now.getHours() < D.DAY_CUTOFF_HOUR ? 'Fino alle 4:59 la notte appartiene a ieri sera.' : ''}</p>`;
+}
+
+// Eccezione programmata nella scheda del sonno: una a settimana, programmabile in anticipo, annullabile.
+function exceptionSection(ctx) {
+  const { state, today } = ctx;
+  const upcoming = Object.keys(state.entries.sleep || {}).filter((d) => d >= today && E.isExcused(state, d)).sort();
+  const rows = upcoming.map((d) => {
+    const x = state.entries.sleep[d];
+    return `<div class="list-item exc-row"><span class="li-icon c-gold">${I.exc}</span><span class="lbl">${d === today ? 'Stanotte' : cap(D.formatDateLong(d))}<small>${x.note ? esc(x.note) : 'Senza motivazione'}</small></span><button class="act act-quiet" data-action="exc-cancel" data-iso="${d}" aria-label="Annulla l'eccezione di ${esc(D.formatDateLong(d))}">Annulla</button></div>`;
+  }).join('');
+  return `<div class="section-head"><h2>Eccezione programmata</h2><span>una a settimana</span></div>
+    <div class="list">${rows}
+      <button class="list-item" data-action="open-exception"><span class="li-icon c-gold">${I.plus}</span><span class="lbl">Programma un'eccezione<small>Compleanni, cene, eventi, festività: la notte non conta, la serie resta intatta</small></span>${I.chevR}</button>
+    </div>`;
+}
+
+const EXC_REASONS = ['Compleanno', 'Cena', 'Evento', 'Festività', 'Altro impegno'];
+
+export function sheetException(ctx) {
+  const { state, today, ui } = ctx;
+  const draft = ui.excDraft || { iso: null, note: '' };
+  const days = D.rangeISO(today, D.addDays(today, 13)).filter((d) => !D.isSaturday(d));
+  const items = days.map((d) => {
+    const chk = E.exceptionCheck(state, d, today);
+    const on = draft.iso === d;
+    const short = chk.ok ? (d === today ? 'stanotte' : '') : E.isExcused(state, d) ? 'già programmata' : chk.existing ? 'settimana occupata' : 'già registrata';
+    return `<button class="exc-day ${on ? 'on' : ''}" data-action="exc-pick" data-iso="${d}" ${chk.ok ? '' : 'disabled'} aria-pressed="${on}" aria-label="${esc(`${cap(D.formatDateLong(d))}${short ? `, ${short}` : ''}`)}">
+      <small>${D.WEEKDAYS_SHORT[D.weekday(d)]}</small><b>${D.parseISO(d).getDate()}</b><span>${short || '&nbsp;'}</span></button>`;
+  }).join('');
+  let impact = '';
+  if (draft.iso) {
+    const sim = E.compute(S.setException(state, draft.iso, draft.note), today);
+    const b = sim.blocks.find((x) => draft.iso >= x.from && draft.iso <= x.to);
+    const hp = b?.habits.sleep;
+    if (hp) {
+      impact = hp.reducedFrom
+        ? `Quella settimana restano ${hp.eligible} notti disponibili: l'obiettivo passa da ${hp.reducedFrom} a ${hp.target} notti.`
+        : `L'obiettivo di quella settimana resta ${hp.target} ${D.plural(hp.target, 'notte', 'notti')} su ${hp.eligible} disponibili.`;
+    }
+  }
+  return `${sheetHead('Eccezione programmata', 'Per una serata speciale, decisa in anticipo')}
+    <div class="exc-days" role="group" aria-label="Scegli la notte">${items}</div>
+    <div class="field col"><label for="exc-note">Motivo <small>facoltativo</small></label>
+      <div class="exc-reasons">${EXC_REASONS.map((r) => `<button class="mini ${draft.note === r ? 'on gold' : ''}" data-action="exc-reason" data-v="${r}" aria-pressed="${draft.note === r}">${r}</button>`).join('')}</div>
+      <input class="text-input" id="exc-note" type="text" maxlength="60" placeholder="Es. compleanno di Marco" value="${esc(EXC_REASONS.includes(draft.note) ? '' : draft.note)}" data-change="exc-note" enterkeyhint="done"></div>
+    ${impact ? `<p class="exc-impact">${I.info}<span>${impact}</span></p>` : ''}
+    <ul class="exc-rules">
+      <li>${I.check}<span>Nessuna perdita di XP e la serie positiva non si interrompe.</span></li>
+      <li>${I.minus}<span>Quella notte il sonno non assegna XP.</span></li>
+      <li>${I.book}<span>La lettura resta invariata.</span></li>
+      <li>${I.moon}<span>Se vai comunque a letto entro le 00:00, l'eccezione si annulla e la notte vale come sempre.</span></li>
+    </ul>
+    <button class="btn btn-gold" data-action="exc-save" ${draft.iso ? '' : 'disabled'}>${draft.iso ? `Programma per ${D.formatDateShort(draft.iso)}` : 'Scegli una notte'}</button>`;
 }
 
 function stepper(action, attrs, value, unitTxt, label) {
@@ -846,6 +951,13 @@ function sleepEditor(ctx, h, iso) {
   const tonight = iso === today;
   const recorded = typeof e.ok === 'boolean';
   const afterMid = N.nightOffsetNow(now) > 0;
+  const exc = E.isExcused(state, iso);
+  const excBox = exc
+    ? `<div class="exc-box"><span class="exc-ic">${I.exc}</span><div><b>Eccezione programmata</b><span>${e.note ? `${esc(e.note)} · ` : ''}nessun XP per il sonno, la serie resta intatta. Andando a letto entro le 00:00 si annulla da sola.</span></div>
+        <button class="act act-quiet" data-action="exc-cancel" data-iso="${iso}">Annulla</button></div>`
+    : !recorded && E.exceptionCheck(state, iso, today).ok
+      ? `<button class="link exc-link" data-action="open-exception" data-iso="${iso}">${I.exc}Programma un'eccezione per questa notte</button>`
+      : '';
   let choice;
   if (tonight) {
     // la notte di oggi non si dichiara in anticipo: solo «A letto ora» (con conferma) o un orario già passato
@@ -860,8 +972,9 @@ function sleepEditor(ctx, h, iso) {
     </div>`;
   }
   return `<section class="ed c-sleep" data-editor="sleep">
-    <div class="ed-title"><span class="m-icon sm">${I.moon}</span><b>Sonno</b><span class="muted small">${free ? 'sera libera' : tonight ? 'stanotte' : `notte di ${D.WEEKDAYS_LONG[D.weekday(iso)]}`}</span></div>
-    ${free ? '<p class="note-free">Il sabato sera è libero: non conta e non interrompe la serie. Puoi comunque annotare orario e ore.</p>' : ''}
+    <div class="ed-title"><span class="m-icon sm">${I.moon}</span><b>Sonno</b><span class="muted small">${free || E.isFreeDay(h, iso) ? 'sera libera' : exc ? 'eccezione' : tonight ? 'stanotte' : `notte di ${D.WEEKDAYS_LONG[D.weekday(iso)]}`}</span></div>
+    ${E.isFreeDay(h, iso) ? '<p class="note-free">Il sabato sera è libero. Se vai a letto entro le 00:00 guadagni comunque 20 XP e allunghi la serie; se fai tardi o non registri nulla, non cambia niente.</p>' : ''}
+    ${excBox}
     ${choice}
     <div class="field"><label for="bed-${iso}">${tonight && !recorded ? 'Ero già a letto alle' : 'Orario a letto'} <small>facoltativo · quando vai a letto, non quando ti addormenti</small></label>
       <div class="field-r">${e.bed ? `<button class="link" data-action="clear-bed" data-iso="${iso}">Rimuovi</button>` : ''}<input class="time-input" id="bed-${iso}" type="time" value="${e.bed || ''}" data-change="bed" data-iso="${iso}"></div></div>
@@ -1068,7 +1181,7 @@ export function sheetSummary(ctx, sum) {
   return `${sheetHead(`Bilancio del percorso ${sum.journey.id}`, `${D.formatRange(sum.from, sum.to)} · ${sum.days} giorni`)}
     <div class="sum-hero"><div class="sum-ring"><svg viewBox="0 0 132 132" width="132" height="132">${ring('sum', 132, 10, sum.consistency || 0, 'grad-mix')}</svg><div class="center"><b>${pctTxt}</b><span>costanza</span></div></div></div>
     <div class="tiles">
-      <div class="tile"><div class="k">Notti in orario</div><div class="v c-sleep-t">${sum.nights}<small>/ ${sum.nightsEligible}</small></div></div>
+      <div class="tile"><div class="k">Notti in orario</div><div class="v c-sleep-t">${sum.nights}<small>/ ${sum.nightsEligible}</small></div>${sum.bonusNights || sum.exceptions ? `<div class="s">${sum.bonusNights ? `+${sum.bonusNights} di sabato` : ''}${sum.bonusNights && sum.exceptions ? ' · ' : ''}${sum.exceptions ? `${sum.exceptions} ${D.plural(sum.exceptions, 'eccezione', 'eccezioni')}` : ''}</div>` : ''}</div>
       <div class="tile"><div class="k">Minuti di lettura</div><div class="v c-read-t">${nf(sum.minutes)}</div></div>
       <div class="tile"><div class="k">Giorni di lettura</div><div class="v">${sum.readDays}<small>/ ${sum.days}</small></div></div>
       <div class="tile"><div class="k">Fasi riuscite</div><div class="v gold-txt">${sum.weeksAchieved}<small>/ ${sum.weeks.length}</small></div></div>
@@ -1092,6 +1205,8 @@ export function sheetInstall(ctx) {
 }
 
 const NEWS = (I0) => [
+  [I0.moon, 'Sabato facoltativo, ma premiato', 'Resta libero. Se vai comunque a letto entro le 00:00: +20 XP, serie più lunga e giornata completa con la lettura.'],
+  [I0.exc, 'Eccezione programmata', 'Una a settimana per compleanni, cene ed eventi: nessuna perdita, nessuna serie interrotta.'],
   [I0.bed, 'Sonno solo quando sei davvero a letto', '«A letto ora» chiede conferma e registra l\'orario reale. Niente più orari salvati in anticipo.'],
   [I0.clock, 'Routine serale, un passo alla volta', 'Dalle 23:15 un solo suggerimento utile, con i dettagli a portata di tocco.'],
   [I0.book, 'Timer al secondo', '4 minuti e 30 secondi non valgono più 5: contano i secondi effettivi, anche tra più sessioni.'],
@@ -1175,7 +1290,7 @@ export function overlayWelcome(ctx) {
   return `<div class="ov-inner welcome" role="document">
     <img class="ob-logo" src="icons/icon-180.png" alt="">
     <div class="eyebrow">Novità</div>
-    <h2 id="ov-title">Mezzanotte 4.0</h2>
+    <h2 id="ov-title">Mezzanotte ${ctx.version.split('.').slice(0, 2).join('.')}</h2>
     <div class="safe"><span>${I.shield}</span><p><b>Il tuo percorso è intatto.</b> ${upcoming ? 'Inizia' : 'È iniziato'} ${D.formatDateLong(j.start)} e termina il ${D.formatDayMonth(E.journeyEnd(j))}. Registrazioni, XP e medaglie sono stati conservati.</p></div>
     ${trial && trial.days ? `<div class="safe neutral"><span>${I.info}</span><p>I ${trial.days} ${D.plural(trial.days, 'giorno', 'giorni')} di prova restano conservati a parte.</p></div>` : ''}
     <ul class="wel-list">${NEWS(I).slice(0, 3).map(([ic, t]) => `<li>${ic}<span>${t}</span></li>`).join('')}</ul>
@@ -1209,6 +1324,7 @@ export function sheetWeek(ctx, key) {
     <div class="wk-hero ${b.achieved ? 'won' : ''}"><div class="sum-ring"><svg viewBox="0 0 120 120" width="120" height="120">${ring(`wk-${b.key}`, 120, 10, b.consistency || 0, b.achieved ? 'gold' : 'grad-mix')}</svg><div class="center"><b>${b.consistency === null ? '—' : `${Math.round(b.consistency * 100)}%`}</b><span>costanza</span></div></div>
       <div class="wk-stats"><div><b class="gold-txt">+${nf(xp)}</b><span>XP</span></div><div><b>${full}</b><span>${D.plural(full, 'giornata completa', 'giornate complete')}</span></div><div><b>${beds.length >= 2 ? D.offsetToTime(beds.reduce((x, y) => x + y, 0) / beds.length) : '—'}</b><span>ora media a letto</span></div></div></div>
     <div class="list">${rows}</div>
+    ${sleepWeekNote(b.habits.sleep) ? `<p class="ph-note">${sleepWeekNote(b.habits.sleep)}</p>` : ''}
     <p class="foot left">${note}</p>`;
 }
 

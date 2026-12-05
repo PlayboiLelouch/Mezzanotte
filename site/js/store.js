@@ -20,6 +20,7 @@ export const KEY_V2 = 'mezzanotte:v2';
 export const KEY_PRE_MIGRATION = 'mezzanotte:backup-pre-3.0';
 export const KEY_PRE_31 = 'mezzanotte:backup-pre-3.1';
 export const KEY_PRE_40 = 'mezzanotte:backup-pre-4.0';
+export const KEY_PRE_41 = 'mezzanotte:backup-pre-4.1';
 export const JOURNEY_DAYS = 30;
 export const DEFAULT_PLAN = Object.freeze({ sleep: [4, 5, 5, 6], read: [4, 5, 6, 6] });
 export const EPOCH = '1970-01-01';
@@ -82,6 +83,12 @@ function normSleep(e, deadline = '00:00') {
   }
   const h = Number(e.hours);
   if (e.hours !== null && e.hours !== undefined && Number.isFinite(h) && h > 0) out.hours = Math.min(16, Math.round(h * 2) / 2);
+  // eccezione programmata (4.1): decade da sola se poi si va a letto in orario
+  if (e.exc === true && out.ok !== true) {
+    out.exc = true;
+    const note = str(e.note, 60);
+    if (note) out.note = note;
+  }
   return Object.keys(out).length ? out : null;
 }
 
@@ -546,6 +553,14 @@ export function setDurationGoal(state, id, min, fromIso) {
 export const setReadGoal = (state, min, fromIso) => setDurationGoal(state, 'read', min, fromIso);
 
 // Ripristina esattamente una registrazione precedente (per "Annulla").
+// Eccezione programmata per una notte (motivazione facoltativa) e suo annullamento.
+export function setException(state, iso, note = '') {
+  return setEntry(state, 'sleep', iso, { exc: true, note: note ? String(note).trim().slice(0, 60) || null : null });
+}
+export function clearException(state, iso) {
+  return setEntry(state, 'sleep', iso, { exc: null, note: null });
+}
+
 export function restoreEntry(state, habitId, iso, prev) {
   const map = { ...(state.entries[habitId] || {}) };
   if (prev) map[iso] = { ...prev };

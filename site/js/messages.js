@@ -106,7 +106,11 @@ export function buildMessages(state, c, now = new Date()) {
 
   // sabato
   if (sleep && sleep.config.freeWeekdays.includes(D.weekday(today))) {
-    add(92, 'saturday', readToday === 'done' ? 'Sabato sera libero e lettura già fatta: giornata completa.' : 'Stasera il sonno è libero. La lettura conta come sempre.', 'moon', 'sleep');
+    add(92, 'saturday', sleepToday === 'done' ? 'Hai rispettato il tuo obiettivo anche nel giorno libero.' : readToday === 'done' ? 'Sabato sera libero e lettura già fatta: giornata completa. A letto entro le 00:00 vale comunque +20 XP.' : 'Stasera il sonno è libero: se vai a letto entro le 00:00 vale comunque +20 XP. La lettura conta come sempre.', 'moon', 'sleep');
+  }
+  if (sleepToday === 'excused') {
+    const note = state.entries.sleep[today]?.note;
+    add(93, 'exception', `Stasera è un'eccezione programmata${note ? ` (${note.toLowerCase()})` : ''}: goditi la serata, la serie resta intatta.`, 'exc', 'gold');
   }
 
   // orario medio in miglioramento
@@ -137,7 +141,7 @@ export function buildMessages(state, c, now = new Date()) {
   }
 
   // il sabato sera è libero: nessuna pressione sull'orario del sonno
-  const freeTonight = sleep && sleep.config.freeWeekdays.includes(D.weekday(today));
+  const freeTonight = (sleep && sleep.config.freeWeekdays.includes(D.weekday(today))) || sleepToday === 'excused';
   const list = freeTonight ? out.filter((m) => !/(^|-)sleep$/.test(m.id) || m.id === 'sleep-streak' || m.id === 'goal-sleep') : out;
   // ordine: priorità, poi variazione stabile nel giorno tra messaggi di pari peso
   return list.sort((x, y) => y.priority - x.priority || (hash(today + x.id) % 7) - (hash(today + y.id) % 7));

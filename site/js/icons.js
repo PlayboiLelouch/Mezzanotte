@@ -13,6 +13,7 @@ export const I = {
   bolt: s('<path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z"/>'),
   spark: s('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>'),
   bed: s('<path d="M3.5 18.5V6.5M3.5 15h17v3.5M20.5 15v-2.5a3 3 0 0 0-3-3H11V15"/><circle cx="7.2" cy="11.6" r="1.9"/>'),
+  exc: s('<path d="M12 3.2 20.8 12 12 20.8 3.2 12Z"/><path d="M12 8.4v4.2M12 15.6h.01"/>'),
   // navigazione
   today: s('<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/>'),
   target: s('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.8"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>'),

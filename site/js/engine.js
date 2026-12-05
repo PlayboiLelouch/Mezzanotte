@@ -53,11 +53,18 @@ export function isFreeDay(h, iso) {
   return h.type === 'bedtime' && h.config.freeWeekdays.includes(D.weekday(iso));
 }
 
+// Eccezione programmata: notte esclusa da quelle obbligatorie (nessun XP, nessuna interruzione della serie).
+// Se poi si va a letto in orario, l'eccezione decade da sola (vedi store.js → normSleep).
+export function isExcused(state, iso) {
+  const e = state.entries.sleep?.[iso];
+  return !!(e && e.exc && e.ok !== true);
+}
+
 export function trackingStart(state) {
   return state.journeys[0]?.start || null;
 }
 
-// 'future' | 'inactive' | 'free' | 'done' | 'missed' | 'partial' | 'pending' | 'unlogged'
+// 'future' | 'inactive' | 'free' | 'excused' | 'done' | 'missed' | 'partial' | 'pending' | 'unlogged'
 export function status(state, h, iso, today) {
   if (iso > today) return 'future';
   if (!habitActiveOn(h, iso)) return 'inactive';
@@ -65,7 +72,9 @@ export function status(state, h, iso, today) {
   const ts = trackingStart(state);
   // prima dell'inizio del percorso nulla conta: né successi né mancanze
   if (!ts || iso < ts) return 'inactive';
-  if (isFreeDay(h, iso)) return 'free';
+  // sabato facoltativo ma premiato: in orario vale come una notte riuscita, altrimenti resta libero
+  if (isFreeDay(h, iso)) return h.type === 'bedtime' && e?.ok === true ? 'done' : 'free';
+  if (h.type === 'bedtime' && e?.exc && e.ok !== true) return 'excused';
   let st;
   if (h.type === 'bedtime') {
     if (e && typeof e.ok === 'boolean') st = e.ok ? 'done' : 'missed';
@@ -93,7 +102,7 @@ export function dayInfo(state, iso, today) {
   const st = {};
   for (const h of habits) st[h.id] = status(state, h, iso, today);
   const vals = Object.values(st).filter((s) => s !== 'inactive');
-  const scheduled = vals.filter((s) => s !== 'free');
+  const scheduled = vals.filter((s) => s !== 'free' && s !== 'excused');
   const done = scheduled.filter((s) => s === 'done').length;
   const complete = scheduled.length > 0 && done === scheduled.length;
   let dayState;
@@ -137,9 +146,10 @@ function hardEnd(state, idx) {
   return end;
 }
 
-function eligibleDays(state, h, from, to) {
+// Notti obbligatorie: escluse le sere libere e, se richiesto, le eccezioni programmate.
+function eligibleDays(state, h, from, to, skipExcused = true) {
   let n = 0;
-  for (let d = from; d <= to; d = D.addDays(d, 1)) if (habitActiveOn(h, d) && !isFreeDay(h, d)) n++;
+  for (let d = from; d <= to; d = D.addDays(d, 1)) if (habitActiveOn(h, d) && !isFreeDay(h, d) && !(skipExcused && h.type === 'bedtime' && isExcused(state, d))) n++;
   return n;
 }
 
@@ -169,19 +179,25 @@ export function allBlocks(state, today) {
       const to = D.minISO(nominalTo, limit);
       const targets = {};
       const eligible = {};
+      const excused = {};
+      const reducedFrom = {};
       for (const h of state.habits) {
+        const all = eligibleDays(state, h, from, to, false);
+        if (!all) continue;
         const el = eligibleDays(state, h, from, to);
-        if (!el) continue;
         let t = baseTarget(j, h, idx, kind);
         const adj = j.adjust[idx]?.[h.id];
         if (adj) t = adj;
-        if (t === null) t = el;
+        if (t === null) t = all;
         const full = nominalEligible(h, from, nominalTo);
-        if (el < full) t = Math.max(1, Math.round((t * el) / full));
+        if (all < full) t = Math.max(1, Math.round((t * all) / full));
         eligible[h.id] = el;
+        // il target originale resta finché è raggiungibile; con l'eccezione si adatta alle notti disponibili
         targets[h.id] = Math.min(t, el);
+        if (all > el) excused[h.id] = all - el;
+        if (t > el) reducedFrom[h.id] = t;
       }
-      blocks.push({ key: `${j.id}:${idx}`, journeyId: j.id, idx, kind, phase, from, to, nominalTo, partial: to < nominalTo, targets, eligible });
+      blocks.push({ key: `${j.id}:${idx}`, journeyId: j.id, idx, kind, phase, from, to, nominalTo, partial: to < nominalTo, targets, eligible, excused, reducedFrom });
       return true;
     };
     for (let k = 0; k < 4; k++) {
@@ -215,8 +231,15 @@ export function blockProgress(state, b, today) {
     let open = 0;
     let resolved = 0;
     let seconds = 0;
+    let bonus = 0;
     for (let d = b.from; d <= b.to; d = D.addDays(d, 1)) {
       const s = status(state, h, d, today);
+      // il sabato e le eccezioni non fanno parte delle notti richieste: il sabato riuscito è un bonus
+      if (isFreeDay(h, d) || (h.type === 'bedtime' && isExcused(state, d))) {
+        if (s === 'done') bonus++;
+        if (h.type === 'duration') seconds += entrySeconds(state.entries[h.id]?.[d]);
+        continue;
+      }
       if (s === 'done') done++;
       if (s === 'pending' || s === 'future') open++;
       if (RESOLVED.has(s)) resolved++;
@@ -229,7 +252,7 @@ export function blockProgress(state, b, today) {
     num += Math.min(done, expected);
     den += expected;
     if (!ok) achieved = false;
-    habits[h.id] = { done, target, eligible, open, ok, possible: done + open >= target, remaining: Math.max(0, target - done), minutes: Math.floor(seconds / 60), seconds, expected };
+    habits[h.id] = { done, target, eligible, open, ok, possible: done + open >= target, remaining: Math.max(0, target - done), minutes: Math.floor(seconds / 60), seconds, expected, bonus, excused: b.excused?.[h.id] || 0, reducedFrom: b.reducedFrom?.[h.id] || null };
   }
   const timing = today < b.from ? 'future' : today > b.to ? 'past' : 'current';
   const daysLeft = timing === 'current' ? D.diffDays(today, b.to) + 1 : timing === 'future' ? D.diffDays(b.from, b.to) + 1 : 0;
@@ -575,13 +598,18 @@ export function journeySummary(state, j, today) {
   const readH = habitById(state, 'read');
   let nights = 0;
   let nightsEligible = 0;
+  let bonusNights = 0;
+  let exceptions = 0;
   let readDays = 0;
   let minutes = 0;
   let fullDays = 0;
   for (const d of dates) {
     const s = status(state, sleepH, d, today);
-    if (s !== 'free' && s !== 'inactive') nightsEligible++;
-    if (s === 'done') nights++;
+    const extra = isFreeDay(sleepH, d) || isExcused(state, d);
+    if (!extra && s !== 'free' && s !== 'inactive') nightsEligible++;
+    if (s === 'done' && extra) bonusNights++;
+    else if (s === 'done') nights++;
+    if (isExcused(state, d)) exceptions++;
     if (status(state, readH, d, today) === 'done') readDays++;
     minutes += entrySeconds(state.entries.read[d]) / 60;
     if (dayInfo(state, d, today).complete) fullDays++;
@@ -620,10 +648,46 @@ export function journeySummary(state, j, today) {
   minutes = Math.floor(minutes);
   return {
     journey: j, from: j.start, to: end, days: dates.length,
-    nights, nightsEligible, readDays, minutes, fullDays, consistency,
+    nights, nightsEligible, bonusNights, exceptions, readDays, minutes, fullDays, consistency,
     weeks: jb, weeksAchieved: jb.filter((b) => b.achieved).length,
     built: [builtSleep && 'sleep', builtRead && 'read'].filter(Boolean),
     improvements, next,
     xp: c.xp.total, level: c.level,
   };
+}
+
+// ---------- Eccezioni programmate ----------
+// Settimana di riferimento: il blocco del percorso che contiene la data (lun–dom), altrimenti la settimana di calendario.
+export function weekRange(state, iso) {
+  for (const j of state.journeys) {
+    const k = D.diffDays(j.start, iso);
+    if (k >= 0 && k < 28) {
+      const from = D.addDays(j.start, Math.floor(k / 7) * 7);
+      return { from, to: D.addDays(from, 6) };
+    }
+    if (k >= 28 && k < 30) return { from: D.addDays(j.start, 28), to: D.addDays(j.start, 29) };
+  }
+  const from = D.mondayOf(iso);
+  return { from, to: D.addDays(from, 6) };
+}
+
+export function exceptionsInWeek(state, iso) {
+  const { from, to } = weekRange(state, iso);
+  return D.rangeISO(from, to).filter((d) => isExcused(state, d));
+}
+
+// Si può programmare un'eccezione per questa notte? Massimo una a settimana, mai per notti passate o già registrate.
+export function exceptionCheck(state, iso, today) {
+  const h = habitById(state, 'sleep');
+  const ts = trackingStart(state);
+  if (!h || !D.isValidISO(iso)) return { ok: false, reason: 'Data non valida.' };
+  if (iso < today) return { ok: false, reason: 'Le eccezioni si programmano in anticipo, non per le notti passate.' };
+  if (D.diffDays(today, iso) > 60) return { ok: false, reason: 'Si possono programmare al massimo due mesi prima.' };
+  if (!ts || iso < ts) return { ok: false, reason: 'Il percorso non è ancora iniziato.' };
+  if (isFreeDay(h, iso)) return { ok: false, reason: 'Il sabato sera è già libero: non serve un\'eccezione.' };
+  const e = state.entries.sleep?.[iso];
+  if (e && typeof e.ok === 'boolean') return { ok: false, reason: 'Questa notte è già registrata.' };
+  const other = exceptionsInWeek(state, iso).filter((d) => d !== iso);
+  if (other.length) return { ok: false, reason: `C'è già un'eccezione in questa settimana (${D.formatDateShort(other[0])}). Massimo una a settimana.`, existing: other[0] };
+  return { ok: true, reason: '' };
 }

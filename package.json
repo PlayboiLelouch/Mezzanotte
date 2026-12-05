@@ -1,11 +1,11 @@
 {
   "name": "mezzanotte",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "private": true,
   "description": "MEZZANOTTE: sistema di crescita personale (sonno entro mezzanotte + lettura), PWA per iPhone",
   "type": "module",
   "scripts": {
-    "test": "node --test tests/core.test.mjs tests/evening.test.mjs && TZ=America/Los_Angeles node --test tests/core.test.mjs tests/evening.test.mjs && TZ=Pacific/Auckland node --test tests/core.test.mjs tests/evening.test.mjs && TZ=Asia/Kolkata node --test tests/core.test.mjs tests/evening.test.mjs",
+    "test": "node --test tests/core.test.mjs tests/evening.test.mjs tests/weekend.test.mjs && TZ=America/Los_Angeles node --test tests/core.test.mjs tests/evening.test.mjs tests/weekend.test.mjs && TZ=Pacific/Auckland node --test tests/core.test.mjs tests/evening.test.mjs tests/weekend.test.mjs && TZ=Asia/Kolkata node --test tests/core.test.mjs tests/evening.test.mjs tests/weekend.test.mjs",
     "test:e2e": "node tests/e2e.mjs",
     "screenshots": "node tools/screenshots.mjs site screenshots",
     "serve": "python3 -m http.server 8080 --directory site",

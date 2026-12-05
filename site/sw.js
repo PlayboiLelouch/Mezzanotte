@@ -1,5 +1,5 @@
 // MEZZANOTTE — service worker: funzionamento offline completo e aggiornamenti affidabili.
-const VERSION = 'mezzanotte-v4.0.0';
+const VERSION = 'mezzanotte-v4.1.0';
 const CORE = [
   './',
   './index.html',

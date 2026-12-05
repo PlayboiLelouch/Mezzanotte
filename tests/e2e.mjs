@@ -78,7 +78,7 @@ const SAFE = ':root{--safe-top:59px!important;--safe-bottom:34px!important}';
 // simula le safe area dell'iPhone (Dynamic Island e barra inferiore) nelle pagine di test
 const withSafeArea = (p) => p.addInitScript((css) => document.addEventListener('DOMContentLoaded', () => { const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st); }), SAFE);
 const M = (page) => page.evaluate(() => window.__mezzanotte && { state: window.__mezzanotte.state, xp: window.__mezzanotte.computed?.xp, level: window.__mezzanotte.computed?.level, source: window.__mezzanotte.source, version: window.__mezzanotte.version });
-const VERSION = '4.0.0';
+const VERSION = '4.1.0';
 
 // dati scritti dall'app 1.0
 const V1_DAYS = {
@@ -153,10 +153,10 @@ try {
     await page.waitForFunction((v) => window.__mezzanotte && window.__mezzanotte.version === v, VERSION, { timeout: 20000 });
     await page.waitForSelector('.overlay.show .welcome');
     const txt = await page.textContent('.overlay.show');
-    assert.match(txt, /Mezzanotte 4\.0/);
+    assert.match(txt, /Mezzanotte 4\.1/);
     assert.match(txt, /lunedì 30 novembre/);
     assert.match(txt, /4 giorni di prova/);
-    assert.deepEqual(await page.evaluate(() => caches.keys()), ['mezzanotte-v4.0.0']);
+    assert.deepEqual(await page.evaluate(() => caches.keys()), ['mezzanotte-v4.1.0']);
     await shot('00-benvenuto');
   });
 
@@ -519,24 +519,125 @@ try {
     await q.close();
   });
 
-  for (const sat of ['2026-12-05', '2026-12-12', '2026-12-19', '2026-12-26']) {
-    await step(`sabato ${sat.slice(8)} dicembre: sera libera, anche registrata domenica prima delle 5:00`, async () => {
+  for (const sat of ['2026-12-05', '2026-12-19', '2026-12-26']) {
+    await step(`sabato ${sat.slice(8)} dicembre: sera libera e facoltativa, anche registrata domenica prima delle 5:00`, async () => {
       const p = await at(`${sat}T23:30:00+01:00`);
       await settle(p);
       assert.equal(await p.getAttribute('#view-today [data-card="sleep"]', 'data-status'), 'free');
       assert.match(await p.textContent('#view-today [data-card="sleep"]'), /Serata libera[\s\S]*Libera/);
-      assert.equal(await p.locator('#view-today .routine-card, #view-today [data-routine], #view-today [data-action="bed-ask"]').count(), 0);
-      if (await p.locator('#view-today .insight').count()) assert.doesNotMatch(await p.textContent('#view-today .insight'), /notte in orario|mezzanotte|routine/i);
-      if (sat === '2026-12-12') await shot('06-sabato', p);
+      assert.equal(await p.locator('#view-today .routine-card, #view-today [data-routine]').count(), 0);
+      // l'opportunità c'è, ma mai come azione dominante
+      assert.equal(await p.locator('#view-today .act-sleep[data-action="bed-ask"]').count(), 0);
+      assert.equal(await p.locator('#view-today .act-tonal-sleep[data-action="bed-ask"]').count(), 1);
+      if (await p.locator('#view-today .insight').count()) assert.doesNotMatch(await p.textContent('#view-today .insight'), /notte in orario|routine/i);
       await p.close();
       const sunday = new Date(`${sat}T12:00:00`);
       sunday.setDate(sunday.getDate() + 1);
       const q = await at(`${sunday.toISOString().slice(0, 10)}T01:30:00+01:00`);
       await settle(q);
       assert.equal(await q.getAttribute('#view-today [data-card="sleep"]', 'data-status'), 'free');
+      // nulla registrato il sabato: nessun fallimento
+      assert.equal(await q.evaluate((d) => window.__mezzanotte.state.entries.sleep[d], sat), undefined);
       await q.close();
     });
   }
+
+  await step('sabato 12 dicembre completato: +20 XP, gratificazione discreta, serie e calendario aggiornati', async () => {
+    const p = await at('2026-12-12T23:30:00+01:00');
+    await settle(p);
+    const xp0 = (await M(p)).xp.total;
+    const streak0 = await p.evaluate(() => window.__mezzanotte.computed.streaks.sleep.current);
+    await shot('06-sabato', p);
+    await p.click('#view-today [data-action="bed-ask"]');
+    assert.match(await p.textContent('.sheet'), /Sabato libero: in orario vale comunque \+20 XP/);
+    await p.click('[data-action="bed-confirm"]');
+    await p.waitForFunction(() => window.__mezzanotte.state.entries.sleep['2026-12-12']?.bed === '23:30');
+    assert.match(await p.textContent('.toast.show'), /Hai rispettato il tuo obiettivo anche nel giorno libero/);
+    assert.equal(await p.locator('.overlay').count(), 0); // gratificazione discreta, nessuna schermata
+    assert.equal(await p.getAttribute('#view-today [data-card="sleep"]', 'data-status'), 'done');
+    assert.match(await p.textContent('#view-today [data-card="sleep"]'), /Bonus/);
+    const m = await M(p);
+    assert.ok(m.xp.total >= xp0 + 20);
+    assert.equal(await p.evaluate(() => window.__mezzanotte.computed.streaks.sleep.current), streak0 + 1);
+    // obiettivo settimanale: il sabato è un extra, non una notte richiesta
+    const hp = await p.evaluate(() => window.__mezzanotte.computed.current.habits.sleep);
+    assert.equal(hp.bonus, 1);
+    assert.equal(hp.eligible, 6);
+    assert.match(await p.textContent('#view-today .week-mini'), /\+1/);
+    await shot('06b-sabato-completato', p);
+    await p.click('.tab[data-tab="progress"]');
+    await p.click('[data-action="progress-tab"][data-id="calendar"]');
+    assert.match(await p.getAttribute('#view-progress .cal-cell[data-iso="2026-12-12"]', 'aria-label'), /sonno: in orario anche di sabato \(bonus\)/);
+    await p.close();
+  });
+
+  await step('eccezione programmata: in anticipo, una a settimana, simbolo dedicato, nessuna perdita di XP', async () => {
+    const p = await at('2026-12-14T10:00:00+01:00');
+    await settle(p);
+    const xp0 = (await M(p)).xp.total;
+    await p.click('#view-today [data-action="open-sleep"]');
+    await p.waitForSelector('.sheet.show[data-type="sleep"]');
+    assert.match(await p.textContent('.sheet'), /Eccezione programmata[\s\S]*una a settimana/);
+    await p.click('.sheet .list-item[data-action="open-exception"]');
+    await p.waitForSelector('.sheet.show[data-type="exception"]');
+    assert.equal(await p.locator('.exc-day[data-iso="2026-12-19"]').count(), 0); // il sabato non serve
+    await p.click('.exc-day[data-iso="2026-12-16"]');
+    await p.click('[data-action="exc-reason"][data-v="Cena"]');
+    assert.match(await p.textContent('.exc-impact'), /resta 5 notti su 5 disponibili/);
+    await shot('15-eccezione', p);
+    await p.click('[data-action="exc-save"]');
+    await p.waitForFunction(() => window.__mezzanotte.state.entries.sleep['2026-12-16']?.exc === true);
+    assert.deepEqual((await day(p, '2026-12-16')).sleep, { exc: true, note: 'Cena' });
+    assert.equal((await M(p)).xp.total, xp0); // nessuna perdita di XP
+    assert.equal(await p.locator('#view-today .week-mini .wmd.exc').count(), 1); // simbolo dedicato, oro
+    // seconda eccezione nella stessa settimana: non disponibile
+    await p.click('#view-today [data-action="open-sleep"]');
+    await p.click('.sheet .list-item[data-action="open-exception"]');
+    await p.waitForSelector('.sheet.show[data-type="exception"]');
+    assert.equal(await p.locator('.exc-day[data-iso="2026-12-17"]:disabled').count(), 1);
+    assert.equal(await p.locator('.exc-day[data-iso="2026-12-22"]:not(:disabled)').count(), 1); // la settimana dopo sì
+    await closeSheet(p);
+    await p.close();
+    // la sera dell'eccezione: niente routine, niente pressione; si può comunque andare a letto in orario
+    const q = await at('2026-12-16T23:20:00+01:00');
+    await settle(q);
+    assert.equal(await q.getAttribute('#view-today [data-card="sleep"]', 'data-status'), 'excused');
+    assert.match(await q.textContent('#view-today [data-card="sleep"]'), /Serata speciale · Cena[\s\S]*Eccezione/);
+    assert.equal(await q.locator('#view-today .routine-card').count(), 0);
+    await shot('16-sera-eccezione', q);
+    await q.click('#view-today [data-action="bed-ask"]');
+    assert.match(await q.textContent('.sheet'), /l'eccezione programmata si annulla/);
+    const xp1 = (await M(q)).xp.total;
+    await q.click('[data-action="bed-confirm"]');
+    await q.waitForFunction(() => window.__mezzanotte.state.entries.sleep['2026-12-16']?.ok === true);
+    assert.equal((await day(q, '2026-12-16')).sleep.exc, undefined);
+    assert.match(await q.textContent('.toast.show'), /Eccezione annullata/);
+    assert.ok((await M(q)).xp.total >= xp1 + 20);
+    await q.close();
+    // programmata per la settimana 4 (6/6) e poi annullata: target adattato e ripristinato
+    const r = await at('2026-12-21T09:00:00+01:00');
+    await settle(r);
+    await r.click('#view-today [data-action="open-sleep"]');
+    await r.click('.sheet .list-item[data-action="open-exception"]');
+    await r.click('.exc-day[data-iso="2026-12-23"]');
+    assert.match(await r.textContent('.exc-impact'), /passa da 6 a 5 notti/);
+    await r.click('[data-action="exc-save"]');
+    await r.waitForFunction(() => window.__mezzanotte.state.entries.sleep['2026-12-23']?.exc === true);
+    assert.equal(await r.evaluate(() => window.__mezzanotte.computed.current.habits.sleep.target), 5);
+    await r.click('.tab[data-tab="goals"]');
+    assert.match(await r.textContent('#view-goals .phase.current'), /Obiettivo adattato da 6 a 5 notti/);
+    await r.click('.tab[data-tab="progress"]');
+    await r.click('[data-action="progress-tab"][data-id="calendar"]');
+    assert.equal(await r.locator('#view-progress .cal-cell[aria-label*="23 dicembre"] .mk.s-excused').count(), 1);
+    await r.click('.tab[data-tab="today"]');
+    await r.click('#view-today [data-action="open-sleep"]');
+    await r.click('.sheet [data-action="exc-cancel"][data-iso="2026-12-23"]');
+    await r.waitForFunction(() => !window.__mezzanotte.state.entries.sleep['2026-12-23']);
+    assert.match(await r.textContent('.toast.show'), /Eccezione annullata/);
+    assert.equal(await r.evaluate(() => window.__mezzanotte.computed.current.habits.sleep.target), 6);
+    await closeSheet(r);
+    await r.close();
+  });
 
   await step('fase finale di 2 giorni, Giorno 30, poi una celebrazione e il bilancio', async () => {
     const p = await at('2026-12-29T21:00:00+01:00');
@@ -763,6 +864,26 @@ try {
     await p6.waitForFunction(() => !window.__mezzanotte.state.entries.read['2027-01-11']);
     assert.equal((await M(p6)).xp.total, 0);
     await c3.close();
+  });
+
+  await step('aggiornamento 4.0 → 4.1: dati, XP, medaglie e inizio del percorso invariati, copia di sicurezza', async () => {
+    const c6 = await browser.newContext(IPHONE);
+    const p9 = await c6.newPage();
+    watch(p9);
+    await p9.clock.install({ time: new Date('2026-12-05T10:00:00+01:00') });
+    const raw = JSON.parse(await readFile(backupPath, 'utf8'));
+    raw.meta.seen.welcome = '4.0.0';
+    const txt = JSON.stringify(raw);
+    await p9.addInitScript((d) => { if (!localStorage.getItem('mezzanotte:v2')) localStorage.setItem('mezzanotte:v2', d); }, txt);
+    await p9.goto(BASE);
+    await p9.waitForSelector('.overlay.show .welcome');
+    assert.match(await p9.textContent('.overlay.show'), /Mezzanotte 4\.1[\s\S]*Sabato facoltativo, ma premiato[\s\S]*Eccezione programmata/);
+    const s = (await M(p9)).state;
+    assert.deepEqual(s.entries, raw.entries);
+    assert.deepEqual(s.journeys.map((j) => j.start), ['2026-11-30']);
+    assert.deepEqual(s.meta.seen.achievements, raw.meta.seen.achievements);
+    assert.equal(await p9.evaluate(() => localStorage.getItem('mezzanotte:backup-pre-4.1')), txt);
+    await c6.close();
   });
 
   await step('nessun errore JavaScript', async () => {

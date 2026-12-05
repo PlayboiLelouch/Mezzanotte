@@ -9,10 +9,11 @@ import * as FX from './fx.js';
 import { I } from './icons.js';
 import { medalDefs } from './medals.js';
 
-const VERSION = '4.0.0';
+const VERSION = '4.1.0';
 const TIMER_KEY = 'mezzanotte:timer';
 const KEY_BEFORE_RESET = 'mezzanotte:backup-prima-del-reset';
 const DAY_DONE_MSG = 'Hai mantenuto la parola data a te stesso';
+const SAT_BONUS_MSG = 'Hai rispettato il tuo obiettivo anche nel giorno libero';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const isStandalone = () => window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
@@ -148,6 +149,8 @@ const ui = {
   lastXp: null,
   pop: null,
   dayDone: false,
+  satBonus: false,
+  excDraft: null,
   glow: false,
   routineOpen: false,
   routineKey: null,
@@ -197,6 +200,7 @@ function feedback(prevState, prev, { el, habit, iso }) {
     const dayAfter = E.dayInfo(state, iso, today).complete;
     const gained = c.xp.total - prev.xp.total;
     ui.pop = habit;
+    if (E.isFreeDay(h, iso)) ui.satBonus = true;
     if (dayAfter && !dayBefore) {
       ui.dayDone = true;
       ui.glow = iso === today;
@@ -506,6 +510,7 @@ function renderSheet() {
   if (s.type === 'day') html = V.sheetDay(x, s.iso, s.focus);
   else if (s.type === 'bed') html = V.sheetBed(x);
   else if (s.type === 'sleep') html = V.sheetSleep(x);
+  else if (s.type === 'exception') html = V.sheetException(x);
   else if (s.type === 'timer') html = V.sheetTimer(x);
   else if (s.type === 'achievement') html = V.sheetAchievement(x, s.id);
   else if (s.type === 'habit') html = V.sheetHabit(x, s.id);
@@ -650,10 +655,12 @@ function toast(msg, icon = I.check, action) {
 function record(habitId, iso, patch, el, { undo = false, label } = {}) {
   const prevEntry = state.entries[habitId]?.[iso] ? { ...state.entries[habitId][iso] } : null;
   ui.dayDone = false;
+  ui.satBonus = false;
   commit(S.setEntry(state, habitId, iso, patch), { el, habit: habitId, iso });
-  const msg = ui.dayDone ? DAY_DONE_MSG : label;
-  const ic = ui.dayDone ? I.star : I.check;
+  const msg = ui.satBonus ? SAT_BONUS_MSG : ui.dayDone ? DAY_DONE_MSG : label;
+  const ic = ui.satBonus || ui.dayDone ? I.star : I.check;
   ui.dayDone = false;
+  ui.satBonus = false;
   if (undo) toast(msg || 'Registrato', ic, { label: 'Annulla', run: () => commit(S.restoreEntry(state, habitId, iso, prevEntry)) });
   else if (msg !== label) toast(msg, ic);
 }
@@ -771,7 +778,10 @@ const actions = {
     const b = N.bedNow(new Date(), sleepDeadline());
     ui.sheet = null;
     closeSheet();
-    const label = D.isSaturday(b.iso) ? `A letto alle ${b.time}: sabato libero, annotato` : b.ok ? `A letto alle ${b.time}: in orario` : `A letto alle ${b.time}: dopo mezzanotte`;
+    const exc = E.isExcused(state, b.iso);
+    const label = D.isSaturday(b.iso) ? (b.ok ? SAT_BONUS_MSG : `A letto alle ${b.time}: sabato libero, nessuna conseguenza`)
+      : exc ? (b.ok ? `Eccezione annullata: a letto alle ${b.time}, in orario` : `A letto alle ${b.time}: resta un'eccezione, nessuna conseguenza`)
+        : b.ok ? `A letto alle ${b.time}: in orario` : `A letto alle ${b.time}: dopo mezzanotte`;
     record('sleep', b.iso, { bed: b.time }, el, { undo: true, label });
   },
   'sleep-set': (el) => {
@@ -784,6 +794,32 @@ const actions = {
     const cur = state.entries.sleep[iso]?.ok;
     if (cur === val && ui.sheet) record('sleep', iso, { ok: null, bed: null }, el);
     else record('sleep', iso, { ok: val }, el, { undo: !ui.sheet || ui.sheet.type === 'catchup', label: val ? 'Notte registrata: entro mezzanotte' : 'Notte registrata: dopo mezzanotte' });
+  },
+  // eccezione programmata: al massimo una a settimana, mai per notti passate
+  'open-exception': (el) => {
+    const want = el.dataset.iso;
+    const first = D.rangeISO(today, D.addDays(today, 13)).find((d) => E.exceptionCheck(state, d, today).ok) || null;
+    ui.excDraft = { iso: want && E.exceptionCheck(state, want, today).ok ? want : first, note: '' };
+    openSheet({ type: 'exception' });
+  },
+  'exc-pick': (el) => { ui.excDraft = { ...ui.excDraft, iso: el.dataset.iso }; renderSheet(); },
+  'exc-reason': (el) => { const v = el.dataset.v; ui.excDraft = { ...ui.excDraft, note: ui.excDraft.note === v ? '' : v }; renderSheet(); },
+  'exc-save': () => {
+    const d = ui.excDraft;
+    if (!d || !d.iso) return;
+    const note = ($('#exc-note')?.value || '').trim() || d.note;
+    const chk = E.exceptionCheck(state, d.iso, today);
+    if (!chk.ok) { toast(chk.reason, I.info); return; }
+    ui.excDraft = null;
+    closeSheet();
+    commit(S.setException(state, d.iso, note));
+    toast(`Eccezione programmata: ${D.formatDateShort(d.iso)}`, I.exc, { label: 'Annulla', run: () => commit(S.clearException(state, d.iso)) });
+  },
+  'exc-cancel': (el) => {
+    const iso = el.dataset.iso;
+    const prev = state.entries.sleep[iso] ? { ...state.entries.sleep[iso] } : null;
+    commit(S.clearException(state, iso));
+    toast('Eccezione annullata: la notte torna a contare', I.moon, { label: 'Ripristina', run: () => commit(S.restoreEntry(state, 'sleep', iso, prev)) });
   },
   'sleep-clear': (el) => record('sleep', el.dataset.iso, { ok: null, bed: null, hours: null }, el, { undo: true, label: 'Registrazione della notte annullata' }),
   'clear-bed': (el) => record('sleep', el.dataset.iso, { bed: null }, el),
@@ -1078,6 +1114,8 @@ async function onChange(e) {
     if (D.isValidTime(el.value)) commit(S.updateHabit(state, 'sleep', (h) => { h.config.wake = el.value; return h; }));
   } else if (kind === 'reading-reminder') {
     if (D.isValidTime(el.value)) commit(S.setSettings(state, { reminders: { reading: el.value } }));
+  } else if (kind === 'exc-note') {
+    if (ui.excDraft) ui.excDraft = { ...ui.excDraft, note: el.value.trim().slice(0, 60) };
   } else if (kind === 'draft-name') {
     ui.draft.name = el.value;
   } else if (kind === 'journey-start') {
@@ -1124,7 +1162,7 @@ function tick() {
   }
   const hm = D.nowTime(now);
   document.querySelectorAll('[data-clock], [data-now-time]').forEach((n) => { if (n.textContent !== hm) n.textContent = hm; });
-  document.querySelectorAll('[data-bed-note]').forEach((n) => { const t = V.bedNote(now); if (n.textContent !== t) n.textContent = t; });
+  document.querySelectorAll('[data-bed-note]').forEach((n) => { const t = V.bedNote(now, state); if (n.textContent !== t) n.textContent = t; });
   document.querySelectorAll('[data-prep-line]').forEach((n) => {
     const txt = V.prepLine(Math.max(0, Math.ceil((Number(n.dataset.prepLine) - now) / 60000)));
     if (n.textContent !== txt) n.textContent = txt;
@@ -1218,7 +1256,8 @@ async function boot() {
     state = S.setMeta(state, { lastOpen: today });
     const prevWelcome = state.meta.seen.welcome;
     const firstRun = !prevWelcome;
-    const upgraded = !firstRun && prevWelcome !== VERSION && !String(prevWelcome).startsWith('4.');
+    const upgraded = !firstRun && prevWelcome !== VERSION;
+    if (String(prevWelcome).startsWith('4.0')) await keepCopy(S.KEY_PRE_41, lsGet(S.KEY_V2));
     if (firstRun) markAllSeen();
     if (prevWelcome !== VERSION) state = S.setMeta(state, { seen: { ...state.meta.seen, welcome: VERSION } });
     save();

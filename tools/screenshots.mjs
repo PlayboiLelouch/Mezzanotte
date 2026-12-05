@@ -31,7 +31,7 @@ function history(n, { gaps = true } = {}) {
   return { sleep, read };
 }
 const ALL_SEEN = { level: 99, achievements: ['primo-passo', 'prima-giornata', 'tre-notti', 'sette-letture', 'prima-settimana', 'ora-di-lettura', 'dieci-giornate', 'ripartenza', 'settimana-sonno', 'quattro-settimane', 'trenta-giorni', 'dieci-ore'], phases: ['1:0', '1:1', '1:2', '1:3', '1:4'], goals: ['1:0:sleep', '1:0:read', '1:1:sleep', '1:1:read', '1:2:sleep', '1:2:read', '1:3:sleep', '1:3:read', '1:4:sleep', '1:4:read', 'lettura:30', 'lettura:60', 'lettura:150', 'lettura:300'], recaps: ['1:0'], summaries: ['1'] };
-const seed = ({ entries = { sleep: {}, read: {} }, welcome = '4.0.0', seen = ALL_SEEN, lastOpen = null, book = 'Il nome della rosa' } = {}) => JSON.stringify({
+const seed = ({ entries = { sleep: {}, read: {} }, welcome = '4.1.0', seen = ALL_SEEN, lastOpen = null, book = 'Il nome della rosa' } = {}) => JSON.stringify({
   app: 'mezzanotte', version: 3,
   habits: [{ id: 'sleep', type: 'bedtime', name: 'Sonno', icon: 'moon', color: 'sleep', since: '2026-11-30', archivedAt: null, config: { deadline: '00:00', freeWeekdays: [6], wake: '07:30', hoursGoal: 7, routine: true } },
     { id: 'read', type: 'duration', name: 'Lettura', icon: 'book', color: 'read', since: '2026-11-30', archivedAt: null, config: { goals: [{ from: '2026-11-30', min: 5 }], book } }],
@@ -139,6 +139,30 @@ await scene('05-sonno-dopo-mezzanotte', {
 await scene('05-sonno-dettagli', { time: '2026-12-09T14:00:00+01:00', data: tenDays(), steps: async ({ page, shot }) => { await page.click('[data-action="open-sleep"]'); await shot(); } });
 // 5. sabato libero
 await scene('06-sabato-libero', { time: '2026-12-12T23:20:00+01:00', data: seed({ entries: history(12) }), steps: async ({ shot }) => shot() });
+// 5b. sabato facoltativo ma premiato, eccezione programmata (4.1)
+await scene('06b-sabato-premiato', {
+  time: '2026-12-05T23:40:00+01:00', data: seed({ entries: history(5) }), steps: async ({ page, shot }) => {
+    await shot('opzione');
+    await page.click('[data-action="bed-ask"]'); await shot('conferma');
+    await page.click('[data-action="bed-confirm"]'); await page.waitForTimeout(300); await shot('completato');
+  },
+});
+const withExc = () => { const e = history(9); e.sleep['2026-12-11'] = { exc: true, note: 'Cena' }; return seed({ entries: e }); };
+await scene('14-eccezione', {
+  time: '2026-12-09T09:00:00+01:00', data: tenDays(), steps: async ({ page, shot }) => {
+    await page.click('[data-action="open-sleep"]'); await shot('dettagli');
+    await page.click('.sheet .list-item[data-action="open-exception"]');
+    await page.click('.exc-day[data-iso="2026-12-11"]'); await page.click('[data-action="exc-reason"][data-v="Cena"]'); await shot('programma');
+    await page.click('[data-action="exc-save"]'); await page.waitForTimeout(300); await shot('settimana');
+  },
+});
+await scene('14-eccezione-sera', { time: '2026-12-11T23:20:00+01:00', data: withExc(), steps: async ({ shot }) => shot() });
+await scene('14-eccezione-calendario', {
+  time: '2026-12-11T12:00:00+01:00', data: withExc(), steps: async ({ page, shot }) => {
+    await page.click('.tab[data-tab="progress"]'); await page.click('[data-action="progress-tab"][data-id="calendar"]'); await shot();
+    await page.click('[data-action="progress-tab"][data-id="history"]'); await shot('storico');
+  },
+});
 // 6. timer: avvio, in corso, obiettivo raggiunto, pausa, salvataggio
 await scene('07-timer', {
   time: '2026-12-09T21:30:00+01:00', data: tenDays(), steps: async ({ page, shot }) => {

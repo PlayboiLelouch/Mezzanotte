@@ -54,12 +54,13 @@ export function durationWords(min) {
 // Un solo passaggio utile per il momento corrente. Nessun XP, nessuna penalità.
 // free: sera libera (sabato, valutato sul giorno logico); readDone: lettura di oggi completata;
 // bedDone: notte di oggi già registrata.
-export function routineStep(now = new Date(), { free = false, readDone = true, bedDone = false, enabled = true } = {}) {
+export function routineStep(now = new Date(), { free = false, excused = false, readDone = true, bedDone = false, enabled = true } = {}) {
   const h = now.getHours();
   const m = minutesOf(now);
   const afterMidnight = h < D.DAY_CUTOFF_HOUR;
   if (bedDone) return { id: 'done', card: false, title: 'Buonanotte', sub: 'La notte è registrata. Domani riparti.' };
-  if (free) return { id: 'free', card: false, title: 'Serata libera', sub: 'Il sabato sera non ci sono orari da rispettare.' };
+  if (excused) return { id: 'exc', card: false, title: 'Eccezione programmata', sub: 'Goditi la serata: la serie resta intatta.' };
+  if (free) return { id: 'free', card: false, title: 'Serata libera', sub: 'Facoltativo: a letto entro le 00:00 vale comunque +20 XP.' };
   if (!enabled) return { id: 'off', card: false, title: 'A letto entro le 00:00', sub: '' };
   if (afterMidnight) return { id: 'rest', card: true, title: 'Riposa adesso. Domani riparti', sub: 'Registra l\'orario quando sei a letto.' };
   if (m < ROUTINE_START) {
